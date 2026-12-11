@@ -1,0 +1,12 @@
+build/
+.gradle/
+.idea/
+.takdev/
+*.iml
+# SDK path and TAK repo credentials; copy template.local.properties
+local.properties
+*.jks
+*.keystore
+android_keystore
+__pycache__/
+.DS_Store
