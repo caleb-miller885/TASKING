@@ -4,22 +4,21 @@ One schema for both transports. The `<__task>` element is identical over mesh ra
 TAK Server. A server send also carries `<marti><dest uid="..."/></marti>`: ATAK's comms library
 adds and strips it for you, and a non-ATAK platform adds it itself when it replies through a server.
 
-## Task (tasker → one or more platforms)
+## Task (tasker → platform)
 
 ```xml
 <event version="2.0" uid="{taskId}" type="t-x-tsk" how="h-e" time="..." start="..." stale="{deadline}">
   <point lat="0" lon="0" hae="9999999" ce="9999999" le="9999999"/>
   <detail>
     <__task id="{taskId}" command="start|stop" from="{taskerUid}" callsign="{taskerCallsign}">
-      <to uid="{platformUid}"/>   <!-- one per target platform -->
-      <to uid="{platformUid}"/>
+      <to uid="{platformUid}"/>   <!-- the plugin sends one; platforms accept several -->
     </__task>
   </detail>
 </event>
 ```
 
-- The same event goes to every target: unicast to each over mesh, or one copy per target through the server.
-- `taskId` (a UUID) is the event uid and `__task@id`. Resends reuse it.
+- The plugin sends each ticked platform its own task.
+- `taskId` (a UUID) is the event uid and `__task@id`. A resend is the same event: same id, `time` and `stale`.
 - `stale` is a deadline: a platform must not act on the task after it (default TTL 60 s).
 
 ## Reply (each platform → tasker)
@@ -36,7 +35,7 @@ adds and strips it for you, and a non-ATAK platform adds it itself when it repli
 |----------|-----------|---------|
 | RECEIVED | `y-a-r`   | picked up; sent before acting |
 | COMPLETE | `y-c-s`   | pipeline is now in the commanded state (`reason`: started / stopped / already running / already stopped) |
-| REJECTED | `y-c-f-r` | not acted on (`stale`) |
+| REJECTED | `y-c-f-r` | not acted on (`stale`, `superseded`, `not an allowed tasker`) |
 | FAILED   | `y-c-f`   | start/stop threw (`reason` says why) |
 
 `tasking` is the platform's tasking state as of this reply (`ready` / `executing` / `failed`),
@@ -58,9 +57,10 @@ stop are commands; a platform may report `paused` on its own.
 `tasking` is the platform's own state: `ready`, `executing` (working on a task, from any tasker)
 or `failed` (with `reason`). The SA is the ground truth: a tasker shows a local REQUESTED from
 sending until the platform's first reply, then follows replies and the SA. Connection is not in
-the SA: a tasker works it out from receiving the SA (CONNECTED), ATAK's ITEM_STALE /
-ITEM_REFRESHED broadcasts (STALE / CONNECTED), and ATAK deleting the marker (DISCONNECTED).
-ATAK only sends those broadcasts for team members, so the SA must carry `<__group name role>`.
+the SA: a tasker reads it from ATAK's marker for the platform, which ATAK flags stale when the SA
+stops (STALE), clears when it comes back (CONNECTED), and in time deletes (DISCONNECTED; also shown
+after the plugin's "Disconnected after" setting). Carry `<__group name role>` so ATAK treats the
+platform as a team member.
 
 `<contact endpoint>` makes the platform a contact (type `a-f-*` only). Over the mesh it must be
 the platform's own reachable `IP:PORT:tcp`, as ATAK's own SA is: ATAK's contact list rejects a
@@ -74,7 +74,8 @@ so it is still right if a reply is lost.
 1. Act only if your uid is one of the `<to>` elements.
 2. Reply RECEIVED as soon as the task is parsed.
 3. De-duplicate on `id`. For a task already seen, send your latest reply again and do nothing else.
-4. Reply REJECTED `stale` if now > `stale`.
+4. Reply REJECTED `stale` if now > `stale`, or `superseded` if `time` is earlier than that of a task
+   you already acted on from the same tasker (a delayed start must not undo a newer stop).
 5. Commands are idempotent: start when running (or stop when stopped) is COMPLETE ("already …").
 6. Send exactly one terminal reply. Send SA when tasking becomes `executing`, and again when it
    becomes `ready` or `failed`, so taskers see the new state straight away.
@@ -82,8 +83,8 @@ so it is still right if a reply is lost.
 
 ## Delivery
 
-Each platform that hasn't replied gets the task again every 5 s, up to 4 attempts, then shows
-TIMEOUT. Resends go only to the platforms that are still silent. Nothing acknowledges a reply, so
+A platform that hasn't replied gets the task again every 5 s, up to 4 attempts, then its row shows
+"No reply to start" (or stop); it may still have acted. A new task to a platform replaces the one being resent. Nothing acknowledges a reply, so
 if a COMPLETE is lost the task stays at RECEIVED. The pipeline state in the platform's SA is the
 backstop.
 

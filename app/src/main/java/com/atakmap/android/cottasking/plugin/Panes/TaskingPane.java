@@ -1,206 +1,221 @@
 package com.atakmap.android.cottasking.plugin.Panes;
 
+import android.app.AlertDialog;
 import android.content.Context;
-import android.graphics.Color;
-import android.view.Gravity;
+import android.content.res.ColorStateList;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.CheckBox;
-import android.widget.LinearLayout;
-import android.widget.RadioGroup;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import com.atak.plugins.impl.PluginLayoutInflater;
 import com.atakmap.android.cottasking.plugin.Data.Platform;
 import com.atakmap.android.cottasking.plugin.Data.TaskingDataRegistry;
 import com.atakmap.android.cottasking.plugin.R;
-import com.atakmap.android.cottasking.plugin.Services.Task;
-import com.atakmap.android.cottasking.plugin.Services.TaskTransport;
 import com.atakmap.android.cottasking.plugin.Services.TaskingServiceRegistry;
+import com.atakmap.android.maps.MapItem;
+import com.atakmap.android.maps.MapTouchController;
 import com.atakmap.android.maps.MapView;
+import com.atakmap.commoncommo.CoTSendMethod;
 
-import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 
 import gov.tak.api.ui.Pane;
 import gov.tak.api.ui.PaneBuilder;
 
 /**
- * Two tabs. Platforms: tick platforms, pick a route, Start or Stop; each platform row has three
- * traffic lights (connection, pipeline, tasking). Spotreps: {@link SpotrepsTab}.
- *
- * {@link #getPane()} builds the pane the first time ({@link #initPane} binds its views);
- * {@link #refresh()} redraws it from the {@link TaskingDataRegistry} only.
+ * Two tabs. Platforms: tick platforms, then Start or Stop; each row says what matters about that
+ * platform now. Spotreps: {@link SpotrepsTab}.
  */
-public final class TaskingPane {
+final class TaskingPane {
+
+    /** Auto is Commo's choice: mesh if it heard the platform directly lately, else the server. */
+    private static final String[] ROUTE_NAMES = { "Auto", "Mesh", "TAK Server" };
+    private static final CoTSendMethod[] ROUTES = {
+            CoTSendMethod.ANY, CoTSendMethod.POINT_TO_POINT, CoTSendMethod.TAK_SERVER };
+
+    final Pane pane;
 
     private final Context ctx;
     private final MapView mv;
     private final TaskingServiceRegistry services;
     private final TaskingDataRegistry data;
-    /** Ticked platform UIDs; kept across refreshes. */
-    private final Set<String> selected = new HashSet<>();
+    private final ViewGroup platformsList;
+    private final View tvNoPlatforms, tabPlatforms, tabSpotreps;
+    private final TextView btnPlatforms, btnSpotreps, btnSelectAll, btnRoute, btnStart, btnStop;
+    private final SpotrepsTab spotrepsTab;
+    /** Made once per platform and updated in place, so a redraw never swallows a tap. */
+    private final Map<Platform, Row> rows = new LinkedHashMap<>();
+    /** Index into {@link #ROUTES}. */
+    private int route;
 
-    private Pane pane;
-    private LinearLayout platformsList;
-    private TextView tvNoPlatforms;
-    private RadioGroup route;
-    private List<String> shownPlatforms = new ArrayList<>();
-    private View tabPlatforms, tabSpotreps;
-    private SpotrepsTab spotrepsTab;
-
-    public TaskingPane(Context pluginContext, MapView mv, TaskingServiceRegistry services,
+    TaskingPane(Context pluginContext, MapView mv, TaskingServiceRegistry services,
             TaskingDataRegistry data) {
         this.ctx = pluginContext;
         this.mv = mv;
         this.services = services;
         this.data = data;
-    }
 
-    public Pane getPane() {
-        if (pane == null) {
-            View root = PluginLayoutInflater.inflate(ctx, R.layout.tasking_pane, null);
-            initPane(root);
-            pane = new PaneBuilder(root)
-                    .setMetaValue(Pane.RELATIVE_LOCATION, Pane.Location.Default)
-                    .setMetaValue(Pane.PREFERRED_WIDTH_RATIO, 0.4D)
-                    .setMetaValue(Pane.PREFERRED_HEIGHT_RATIO, 0.6D)
-                    .build();
-        }
-        return pane;
-    }
-
-    private void initPane(View root) {
+        View root = PluginLayoutInflater.inflate(ctx, R.layout.tasking_pane, null);
         platformsList = root.findViewById(R.id.platforms);
+        platformsList.setSaveFromParentEnabled(false);   // rows share view ids
         tvNoPlatforms = root.findViewById(R.id.tv_no_platforms);
-        route = root.findViewById(R.id.commsRoute);
-        root.findViewById(R.id.btn_select_all).setOnClickListener(v -> {
-            if (selected.containsAll(shownPlatforms)) selected.clear();
-            else selected.addAll(shownPlatforms);
-            refresh();
-        });
-        root.findViewById(R.id.btn_start).setOnClickListener(v -> send(Task.Command.START));
-        root.findViewById(R.id.btn_stop).setOnClickListener(v -> send(Task.Command.STOP));
+        btnSelectAll = root.findViewById(R.id.btn_select_all);
+        btnSelectAll.setOnClickListener(v -> selectAll());
+        btnRoute = root.findViewById(R.id.btn_route);
+        btnRoute.setOnClickListener(v -> chooseRoute());
+        btnStart = root.findViewById(R.id.btn_start);
+        btnStart.setOnClickListener(v -> send("start"));
+        btnStop = root.findViewById(R.id.btn_stop);
+        btnStop.setOnClickListener(v -> send("stop"));
 
         tabPlatforms = root.findViewById(R.id.tab_platforms);
         tabSpotreps = root.findViewById(R.id.tab_spotreps);
         spotrepsTab = new SpotrepsTab(ctx, data, root.findViewById(R.id.spotreps),
                 root.findViewById(R.id.tv_no_spotreps));
-        root.findViewById(R.id.tab_btn_platforms).setOnClickListener(v -> showTab(false));
-        root.findViewById(R.id.tab_btn_spotreps).setOnClickListener(v -> showTab(true));
+        btnPlatforms = root.findViewById(R.id.tab_btn_platforms);
+        btnPlatforms.setOnClickListener(v -> showTab(false));
+        btnSpotreps = root.findViewById(R.id.tab_btn_spotreps);
+        btnSpotreps.setOnClickListener(v -> showTab(true));
+        showTab(false);
+
+        pane = new PaneBuilder(root)
+                .setMetaValue(Pane.RELATIVE_LOCATION, Pane.Location.Default)
+                .setMetaValue(Pane.PREFERRED_WIDTH_RATIO, 0.4D)
+                .setMetaValue(Pane.PREFERRED_HEIGHT_RATIO, 0.6D)
+                .build();
     }
 
     private void showTab(boolean spotreps) {
         tabPlatforms.setVisibility(spotreps ? View.GONE : View.VISIBLE);
         tabSpotreps.setVisibility(spotreps ? View.VISIBLE : View.GONE);
+        btnPlatforms.setSelected(!spotreps);
+        btnSpotreps.setSelected(spotreps);
         refresh();
     }
 
-    /** Redraws the visible tab from the registry. Main thread. */
-    public void refresh() {
-        if (platformsList == null) return;   // not built yet
-        if (tabSpotreps.getVisibility() == View.VISIBLE) spotrepsTab.refresh();
-        else refreshPlatforms();
+    /** Redraws everything. */
+    void refresh() {
+        for (Platform p : data.all()) {
+            Row row = rows.get(p);
+            if (row == null) rows.put(p, row = new Row(p));
+            row.show();
+        }
+        tvNoPlatforms.setVisibility(rows.isEmpty() ? View.VISIBLE : View.GONE);
+        showActions();
+
+        List<MapItem> spots = services.spotreps();
+        spotrepsTab.show(spots);
+        btnPlatforms.setText("Platforms  " + rows.size());
+        btnSpotreps.setText("Spotreps  " + spots.size());
     }
 
-    private void refreshPlatforms() {
-        List<Platform> platforms = data.all();
-        shownPlatforms = new ArrayList<>();
-        platformsList.removeAllViews();
-        for (Platform p : platforms) {
-            final String uid = p.uid;
-            shownPlatforms.add(uid);
+    /** The buttons say how many platforms they will task, and by which route. */
+    private void showActions() {
+        int n = ticked();
+        btnSelectAll.setText(n > 0 && n == rows.size() ? "Clear all" : "Select all");
+        btnSelectAll.setVisibility(rows.isEmpty() ? View.INVISIBLE : View.VISIBLE);
+        btnRoute.setText("Route: " + ROUTE_NAMES[route]);
+        btnStart.setText(n == 0 ? "START" : "START  " + n);
+        btnStart.setEnabled(n > 0);
+        btnStop.setText(n == 0 ? "STOP" : "STOP  " + n);
+        btnStop.setEnabled(n > 0);
+    }
 
-            LinearLayout row = new LinearLayout(ctx);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            CheckBox cb = new CheckBox(ctx);
-            cb.setText(p.callsign);
-            cb.setChecked(selected.contains(uid));
-            cb.setOnCheckedChangeListener((b, on) -> {
-                if (on) selected.add(uid);
-                else selected.remove(uid);
+    private int ticked() {
+        int n = 0;
+        for (Row r : rows.values()) if (r.box.isChecked()) n++;
+        return n;
+    }
+
+    private void selectAll() {
+        boolean tick = ticked() < rows.size();
+        for (Row r : rows.values()) r.box.setChecked(tick);
+        showActions();
+    }
+
+    private void chooseRoute() {
+        new AlertDialog.Builder(mv.getContext())
+                .setTitle("Send tasks by")
+                .setSingleChoiceItems(ROUTE_NAMES, route, (dialog, which) -> {
+                    route = which;
+                    showActions();
+                    dialog.dismiss();
+                })
+                .show();
+    }
+
+    private void send(String command) {
+        for (Row r : rows.values())
+            if (r.box.isChecked()) services.tracker.send(command, r.platform, ROUTES[route]);
+        refresh();
+    }
+
+    /** One platform. */
+    private final class Row {
+        final Platform platform;
+        final CheckBox box;
+        private final TextView title, detail, pipeline;
+        private final View locate;
+
+        Row(Platform platform) {
+            this.platform = platform;
+            View v = PluginLayoutInflater.inflate(ctx, R.layout.row_platform, null);
+            box = v.findViewById(R.id.row_select);
+            title = v.findViewById(R.id.row_title);
+            detail = v.findViewById(R.id.row_detail);
+            pipeline = v.findViewById(R.id.row_pipeline);
+            locate = v.findViewById(R.id.row_locate);
+            v.setOnClickListener(x -> {
+                box.toggle();
+                showActions();
             });
-            row.addView(cb, new LinearLayout.LayoutParams(0,
-                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-            row.addView(light(p.connection.name(), colour(p.connection)));
-            row.addView(light(p.pipeline.name(), colour(p.pipeline)));
-            row.addView(p.requested ? light("REQUESTED", BLUE)
-                    : light(p.tasking.name(), colour(p.tasking)));
-            platformsList.addView(row);
-
-            if (!p.taskReason.isEmpty()) {
-                TextView why = new TextView(ctx);
-                why.setText("      " + p.taskReason);
-                why.setTextColor(RED);
-                platformsList.addView(why);
-            }
+            locate.setOnClickListener(x -> {
+                MapItem marker = services.marker(platform);
+                if (marker != null) MapTouchController.goTo(marker, false);
+            });
+            platformsList.addView(v);
         }
-        selected.retainAll(shownPlatforms);
-        tvNoPlatforms.setVisibility(platforms.isEmpty() ? View.VISIBLE : View.GONE);
-    }
 
-    private void send(Task.Command command) {
-        List<String> targets = new ArrayList<>();
-        for (String uid : shownPlatforms)
-            if (selected.contains(uid)) targets.add(uid);
-        if (targets.isEmpty()) {
-            Toast.makeText(mv.getContext(), "Tick at least one platform", Toast.LENGTH_SHORT).show();
-            return;
+        void show() {
+            Platform p = platform;
+            title.setText(p.callsign);
+
+            Platform.Connection c = services.connection(p);
+            boolean lost = c == Platform.Connection.DISCONNECTED;
+            pipeline.setText(p.pipeline.name());
+            pipeline.setBackgroundTintList(ColorStateList.valueOf(ctx.getColor(
+                    p.pipeline == Platform.Pipeline.RUNNING ? R.color.state_good
+                            : p.pipeline == Platform.Pipeline.PAUSED ? R.color.state_warn
+                            : R.color.state_idle)));
+            pipeline.setAlpha(lost ? 0.35f : 1f);   // only what it last told us
+
+            boolean here = services.marker(p) != null;
+            locate.setEnabled(here);
+            locate.setAlpha(here ? 1f : 0.3f);
+
+            // the link first, because nothing else is current without it; then the task
+            String link = lost ? "Link lost" : c == Platform.Connection.STALE ? "Link stale" : "";
+            String task = task();
+            detail.setText(link.isEmpty() || task.isEmpty() ? link + task : link + "  ·  " + task);
+            detail.setTextColor(ctx.getColor(
+                    lost || !p.requested && (!p.problem.isEmpty()
+                            || p.tasking == Platform.Tasking.FAILED) ? R.color.state_bad
+                    : c == Platform.Connection.STALE ? R.color.state_warn
+                    : p.requested ? R.color.accent : R.color.text_secondary));
         }
-        services.task(command, targets, selectedRoute());
-    }
 
-    private TaskTransport.CommsRoute selectedRoute() {
-        int id = route.getCheckedRadioButtonId();
-        if (id == R.id.route_mesh) return TaskTransport.CommsRoute.MESH;
-        if (id == R.id.route_server) return TaskTransport.CommsRoute.SERVER;
-        return TaskTransport.CommsRoute.AUTO;
-    }
-
-    private static final int GREEN = Color.rgb(90, 200, 90);
-    private static final int YELLOW = Color.rgb(235, 200, 60);
-    private static final int RED = Color.rgb(230, 80, 70);
-    private static final int BLUE = Color.rgb(110, 170, 240);
-
-    private static int colour(Platform.Connection c) {
-        switch (c) {
-            case CONNECTED: return GREEN;
-            case STALE: return YELLOW;
-            default: return RED;
+        /** How its tasking is going: ours if it is under way or failed, else what it reports. */
+        private String task() {
+            Platform p = platform;
+            if (p.requested) return "Sent " + p.command + ", waiting for reply";
+            if (!p.problem.isEmpty()) return p.problem;
+            if (p.tasking == Platform.Tasking.EXECUTING) return "Executing task";
+            if (p.tasking == Platform.Tasking.FAILED)
+                return "Task failed" + (p.taskReason.isEmpty() ? "" : ": " + p.taskReason);
+            return "Ready";
         }
-    }
-
-    private static int colour(Platform.Pipeline p) {
-        switch (p) {
-            case RUNNING: return GREEN;
-            case PAUSED: return YELLOW;
-            default: return RED;
-        }
-    }
-
-    private static int colour(Platform.Tasking t) {
-        switch (t) {
-            case READY: return GREEN;
-            case EXECUTING: return YELLOW;
-            default: return RED;
-        }
-    }
-
-    /** One traffic light: the status name on its colour. */
-    private TextView light(String text, int colour) {
-        TextView tv = new TextView(ctx);
-        tv.setText(text);
-        tv.setTextSize(11);
-        tv.setTextColor(Color.BLACK);
-        tv.setBackgroundColor(colour);
-        tv.setPadding(10, 4, 10, 4);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(6, 0, 0, 0);
-        tv.setLayoutParams(lp);
-        return tv;
     }
 }

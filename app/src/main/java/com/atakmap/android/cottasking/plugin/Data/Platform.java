@@ -1,9 +1,9 @@
 package com.atakmap.android.cottasking.plugin.Data;
 
-/** One taskable platform. */
+/** One taskable platform. UI thread only. */
 public final class Platform {
 
-    /** CONNECTED: SA arriving. STALE: ATAK marked it stale. DISCONNECTED: ATAK deleted it. */
+    /** CONNECTED: SA arriving. STALE: ATAK marked it stale. DISCONNECTED: stale too long, or deleted. */
     public enum Connection { CONNECTED, STALE, DISCONNECTED }
 
     /** As the platform reports it in its SA. */
@@ -14,18 +14,22 @@ public final class Platform {
 
     public final String uid;
     public String callsign;
-    public Connection connection = Connection.CONNECTED;
     public Pipeline pipeline;
     public Tasking tasking;
-    /** Why tasking FAILED, or "". */
+    /** Why tasking FAILED, from its SA, or "". */
     public String taskReason;
-    /**
-     * UI only, never sent: we sent {@link #taskId} and the platform hasn't replied yet. The
-     * pane shows REQUESTED while it is set. Cleared by its reply (or when it times out).
-     */
-    public boolean requested;
-    /** The task this UI last sent, so a late reply to an older one is ignored. */
+
+    /** The last command we sent it, "start" or "stop", or null. */
+    public String command;
+    /** The id of the task we are waiting on, or null. Only its replies are applied. */
     public String taskId;
+    /** We sent {@link #taskId} and it hasn't replied: the pane says so. */
+    public boolean requested;
+    /**
+     * What went wrong with our last task ("No reply to start", "Rejected stop: ..."), or "". No
+     * reply doesn't mean it didn't act. Cleared by the next task.
+     */
+    public String problem = "";
 
     public Platform(String uid, String callsign, Pipeline pipeline, Tasking tasking,
             String taskReason) {

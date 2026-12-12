@@ -1,206 +1,141 @@
 package com.atakmap.android.cottasking.plugin.Services;
 
+import android.os.Bundle;
+import android.os.SystemClock;
+
+import com.atakmap.android.contact.Contacts;
+import com.atakmap.android.cot.CotMapComponent;
 import com.atakmap.android.cottasking.plugin.Data.Platform;
 import com.atakmap.android.cottasking.plugin.Data.TaskingDataRegistry;
-import com.atakmap.coremap.log.Log;
+import com.atakmap.android.maps.MapView;
+import com.atakmap.comms.CommsMapComponent;
+import com.atakmap.comms.CotServiceRemote;
+import com.atakmap.commoncommo.CoTSendMethod;
+import com.atakmap.coremap.cot.event.CotDetail;
+import com.atakmap.coremap.cot.event.CotEvent;
 
 import java.util.ArrayList;
-import java.util.Iterator;
-import java.util.LinkedHashMap;
-import java.util.List;
+import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
+import java.util.UUID;
 
 /**
- * Tasker side: sends a task to its platforms and follows each platform's answer separately.
+ * Sends tasks to platforms and follows their replies, the way ATAK's GeoChat does it: out to a
+ * contact (Commo picks mesh or TAK Server), in through a CoT listener, because ATAK makes no map
+ * items from {@code t-} / {@code y-} events.
  *
- * A platform that has not replied is resent the task (same id) every {@link #RETRY_MS}, up to
- * {@link #MAX_ATTEMPTS}; then it is TIMEOUT. Resends go only to the platforms still silent. The
- * platform de-duplicates on the id, so a resend never acts twice; it just repeats its last reply.
- *
- * Tasking state is the platform's: its replies carry it ({@code tasking=}), as its SA does. The
- * only local state is {@link Platform#requested} (sent, no reply yet), for the UI. Only replies
- * to the platform's latest task are applied, so a late reply to an older task is ignored.
+ * A platform has at most one task in hand. A new one replaces it, so an old Start is never resent
+ * after a newer Stop. The same event is resent every {@link #RETRY_MS} until the platform replies;
+ * the platform de-duplicates on its id. Everything but {@link #onCotEvent} runs on the UI thread.
  */
-public class TaskTracker {
+public final class TaskTracker {
 
-    private static final String TAG = "CotTasking.Tracker";
-    public static final long RETRY_MS = 5_000;
-    public static final int MAX_ATTEMPTS = 4;
-    private static final int KEEP = 50;
+    private static final long RETRY_MS = 5_000;
+    private static final int MAX_ATTEMPTS = 4;
 
-    /** One platform's progress on a task. */
-    static final class Target {
-        final String uid;
-        volatile TaskState state = TaskState.SENT;
-        volatile String reason = "";
-        volatile int attempts;
-        volatile long lastSentMs;
+    /** A task its platform hasn't replied to. */
+    private static final class Pending {
+        final CotEvent event;
+        final CoTSendMethod method;
+        int attempts;
+        long lastSentMs;
 
-        Target(String uid) {
-            this.uid = uid;
+        Pending(CotEvent event, CoTSendMethod method) {
+            this.event = event;
+            this.method = method;
         }
     }
 
-    /** A sent task. */
-    static final class Entry {
-        final Task task;
-        final TaskTransport.CommsRoute commsRoute;
-        final Map<String, Target> targets = new LinkedHashMap<>();
-
-        Entry(Task task, TaskTransport.CommsRoute commsRoute) {
-            this.task = task;
-            this.commsRoute = commsRoute;
-            for (String uid : task.targets) targets.put(uid, new Target(uid));
-        }
-
-        List<Target> targets() {
-            synchronized (targets) {
-                return new ArrayList<>(targets.values());
-            }
-        }
-    }
-
-    private final TaskTransport transport;
-    private final String selfUid;
+    private final MapView mv;
     private final TaskingDataRegistry data;
-    private final TaskingServiceRegistry services;
-    private final Map<String, Entry> entries = new LinkedHashMap<>();
-    private ScheduledExecutorService timer;
+    /** By platform uid. */
+    private final Map<String, Pending> pending = new HashMap<>();
+    private final CotServiceRemote.CotEventListener listener = this::onCotEvent;
 
-    public TaskTracker(TaskTransport transport, String selfUid, TaskingDataRegistry data,
-            TaskingServiceRegistry services) {
-        this.transport = transport;
-        this.selfUid = selfUid;
+    TaskTracker(MapView mv, TaskingDataRegistry data) {
+        this.mv = mv;
         this.data = data;
-        this.services = services;
     }
 
-    public void start() {
-        timer = Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "CotTasking.retry"));
-        timer.scheduleWithFixedDelay(this::tick, 1, 1, TimeUnit.SECONDS);
+    void start() {
+        CommsMapComponent.getInstance().addOnCotEventListener(listener);
     }
 
-    public void stop() {
-        if (timer != null) timer.shutdownNow();
-        timer = null;
+    void stop() {
+        CommsMapComponent.getInstance().removeOnCotEventListener(listener);
+        pending.clear();
     }
 
-    public void send(Task task, TaskTransport.CommsRoute commsRoute) {
-        Entry e = new Entry(task, commsRoute);
-        synchronized (entries) {
-            entries.put(task.id, e);
-            trim();
-        }
-        // This is now each target's latest task.
-        for (Target t : e.targets()) {
-            Platform p = data.get(t.uid);
-            if (p == null) continue;
-            p.taskId = task.id;
-            p.requested = true;   // UI only, until the platform replies
-            services.platformChanged(t.uid);
-        }
-        transmit(e, task.targets);
+    /** @param command "start" or "stop" */
+    public void send(String command, Platform platform, CoTSendMethod method) {
+        String id = UUID.randomUUID().toString();
+        platform.command = command;
+        platform.taskId = id;
+        platform.requested = true;
+        platform.problem = "";
+        Pending p = new Pending(TaskSchema.task(id, command, platform.uid,
+                MapView.getDeviceUid(), mv.getDeviceCallsign()), method);
+        pending.put(platform.uid, p);
+        transmit(platform, p);
     }
 
-    /** From the transport. */
-    public void onReply(TaskReply r) {
-        if (!selfUid.equals(r.to)) return;
-        Entry e;
-        synchronized (entries) {
-            e = entries.get(r.taskId);
-        }
-        if (e == null) return;
-        Target t;
-        synchronized (e.targets) {
-            t = e.targets.get(r.from);
-        }
-        if (t == null) return;
-        synchronized (t) {
-            // Never backwards, never out of a terminal state (a late reply after TIMEOUT is taken).
-            if (t.state != TaskState.TIMEOUT && (t.state.terminal || r.state.rank < t.state.rank))
-                return;
-            t.state = r.state;
-            t.reason = r.reason;
-        }
-        // The platform says what its tasking is now; we only show it.
-        Platform p = data.get(r.from);
-        if (p == null || !r.taskId.equals(p.taskId)) return;
-        p.requested = false;
-        if (r.tasking != null) {
-            p.tasking = TaskSchema.tasking(r.tasking);
-            p.taskReason = p.tasking == Platform.Tasking.FAILED ? r.reason : "";
-        }
-        services.platformChanged(r.from);
-    }
-
-    private void tick() {
-        long now = System.currentTimeMillis();
-        List<Entry> all;
-        synchronized (entries) {
-            all = new ArrayList<>(entries.values());
-        }
-        for (Entry e : all) {
-            List<String> resend = new ArrayList<>();
-            for (Target t : e.targets()) {
-                synchronized (t) {
-                    if (t.state != TaskState.SENT || now - t.lastSentMs < RETRY_MS) continue;
-                    if (t.attempts >= MAX_ATTEMPTS || now > e.task.staleMs) {
-                        t.state = TaskState.TIMEOUT;
-                        t.reason = "no reply after " + t.attempts + " attempt(s)";
-                    } else {
-                        resend.add(t.uid);
-                        continue;
-                    }
-                }
-                giveUp(e, t);
-            }
-            if (!resend.isEmpty()) transmit(e, resend);
+    /** Once a second: resends to silent platforms, and gives up on them after the last try. */
+    void tick() {
+        long now = SystemClock.elapsedRealtime();
+        for (String uid : new ArrayList<>(pending.keySet())) {
+            Pending p = pending.get(uid);
+            Platform platform = data.get(uid);
+            if (now - p.lastSentMs < RETRY_MS) continue;
+            if (p.attempts < MAX_ATTEMPTS) transmit(platform, p);
+            else fail(platform, "No reply to " + platform.command);
         }
     }
 
-    /** Sends {@code e} (rebuilt, so its time is fresh) to {@code uids}. */
-    private void transmit(Entry e, List<String> uids) {
-        List<String> missing = transport.send(TaskSchema.toCot(e.task), uids, e.commsRoute);
-        long now = System.currentTimeMillis();
-        for (String uid : uids) {
-            Target t;
-            synchronized (e.targets) {
-                t = e.targets.get(uid);
-            }
-            synchronized (t) {
-                if (missing.contains(uid)) {
-                    t.state = TaskState.UNREACHABLE;
-                    t.reason = "not a contact";
-                } else {
-                    t.attempts++;
-                    t.lastSentMs = now;
-                    continue;
-                }
-            }
-            giveUp(e, t);
+    private void transmit(Platform platform, Pending p) {
+        // ATAK only logs a send to a uid it doesn't know
+        if (Contacts.getInstance().getContactByUuid(platform.uid) == null) {
+            fail(platform, "Not a contact, " + platform.command + " not sent");
+            return;
         }
-        Log.d(TAG, "sent " + e.task + " to " + uids + " via " + e.commsRoute);
+        p.attempts++;
+        p.lastSentMs = SystemClock.elapsedRealtime();
+        Bundle to = new Bundle();
+        to.putStringArray("toUIDs", new String[] { platform.uid });
+        // A copy: ATAK's pre-send processors may add to it. The "unreachable" list this returns is
+        // no use: ATAK never removes the contacts it did send to.
+        CotMapComponent.getExternalDispatcher().dispatch(new CotEvent(p.event), to, p.method);
     }
 
-    private void trim() {
-        Iterator<Entry> it = entries.values().iterator();
-        while (entries.size() > KEEP && it.hasNext()) {
-            it.next();
-            it.remove();
-        }
+    /** Stops resending. A reply that still turns up is applied. */
+    private void fail(Platform platform, String problem) {
+        pending.remove(platform.uid);
+        platform.requested = false;
+        platform.problem = problem;
     }
 
-    /**
-     * No reply (timed out) or not a contact: stop showing REQUESTED, so the platform's own last
-     * reported tasking shows again. Nothing else is changed locally.
-     */
-    private void giveUp(Entry e, Target t) {
-        Platform p = data.get(t.uid);
-        if (p == null || !e.task.id.equals(p.taskId) || !p.requested) return;
-        p.requested = false;
-        services.platformChanged(t.uid);
+    /** Any CoT that ATAK didn't make a map item from. Not the UI thread. */
+    private void onCotEvent(CotEvent event, Bundle extra) {
+        CotDetail reply = TaskSchema.reply(event);
+        if (reply != null && MapView.getDeviceUid().equals(reply.getAttribute("to")))
+            mv.post(() -> onReply(event.getType(), reply));
+    }
+
+    private void onReply(String type, CotDetail reply) {
+        Platform platform = data.get(reply.getAttribute("from"));
+        String id = reply.getAttribute("id");
+        if (platform == null || id == null || !id.equals(platform.taskId)) return;   // an older task's
+        pending.remove(platform.uid);
+        platform.requested = false;
+        platform.problem = "";
+        String tasking = reply.getAttribute("tasking");
+        if (tasking != null) platform.tasking = TaskSchema.tasking(tasking);
+        if (TaskSchema.RECEIVED.equals(type)) return;
+
+        // the final answer: a RECEIVED that arrives late must not undo it
+        platform.taskId = null;
+        String reason = reply.getAttribute("reason");
+        if (reason == null) reason = "";
+        if (TaskSchema.REJECTED.equals(type)) platform.problem = "Rejected " + platform.command + ": " + reason;
+        else if (TaskSchema.FAILED.equals(type)) platform.problem = "Failed to " + platform.command + ": " + reason;
     }
 }

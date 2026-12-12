@@ -21,10 +21,10 @@ import gov.tak.platform.marshal.MarshalManager;
  * Start/stop tasking of platforms over CoT, on mesh radios or through a TAK Server.
  * <ul>
  *   <li>{@link TaskingDataRegistry}: the shared state, one entry per platform;</li>
- *   <li>{@link TaskingServiceRegistry}: everything that writes it (discovery, contacts, tracker);</li>
+ *   <li>{@link TaskingServiceRegistry}: everything that writes it (platforms' SA, the tracker);</li>
  *   <li>{@link TaskingPaneRegistry}: the UI, which draws from it (toolbar button).</li>
  * </ul>
- * The pane registry listens to the services for platform changes.
+ * The services tick once a second, which redraws the pane if it is open.
  */
 public class CotTaskingPlugin implements IPlugin {
 
@@ -65,7 +65,7 @@ public class CotTaskingPlugin implements IPlugin {
         if (uiService == null) return;
         services = new TaskingServiceRegistry(mv, data);
         paneRegistry = new TaskingPaneRegistry(uiService, pluginContext, mv, services, data);
-        services.onStart();
+        services.onStart(paneRegistry::refresh);
         uiService.addToolbarItem(toolbarItem);
         ToolsPreferenceFragment.register(new ToolsPreferenceFragment.ToolPreference(
                 pluginContext.getString(R.string.app_name), "CoT Tasking settings",

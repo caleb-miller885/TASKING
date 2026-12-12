@@ -4,8 +4,5 @@
     <string name="app_name">CoT Tasking</string>
     <!-- description -->
     <string name="app_desc">Task platforms over CoT (start/stop pipelines, AO tasks) with acknowledgement, over mesh or TAK Server</string>
-
-
-
-
+    <string name="locate">Find on the map</string>
 </resources>

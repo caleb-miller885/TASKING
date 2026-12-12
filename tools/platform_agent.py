@@ -114,7 +114,7 @@ def parse_event(raw):
     if type_ == TASK_TYPE and td is not None:
         t = dict(td.attrib)
         t["to"] = [e.get("uid") for e in td.findall("to") if e.get("uid")]
-        t["stale"] = parse_time(ev.get("stale"))
+        t["time"], t["stale"] = parse_time(ev.get("time")), parse_time(ev.get("stale"))
         if t.get("id") and t.get("from") and t.get("command") in ("start", "stop") and t["to"]:
             return "task", t
         return None
@@ -293,6 +293,9 @@ class Agent:
         self.uid, self.callsign, self.net = uid, callsign, net
         self.lat, self.lon, self.cot_type, self.pipeline = lat, lon, cot_type, pipeline
         self.seen, self.lock = {}, threading.Lock()    # task id -> (time, last reply xml or None)
+        self.acting = threading.Lock()                 # one task at a time
+        self.newest = {}                               # tasker uid -> time of its newest task
+        self.taskers = set()                           # uids allowed to task us; empty = anyone
         self.replies = []                              # for --send
         self.tasking, self.tasking_reason = "ready", ""  # advertised in SA: ready|executing|failed
         self.sa_stale, self.sa_for = 60, None          # SA stale window (s); stop SA after (s)
@@ -349,9 +352,24 @@ class Agent:
             if last:
                 self.net.send_to([t["from"]], last, src_ip)
             return
-        if time.time() > t["stale"]:                  # picked up, but too late to act on
-            self.reply(t, "RECEIVED", "", src_ip)
-            return self.reply(t, "REJECTED", "stale", src_ip)
+        with self.acting:
+            self.act(t, src_ip)
+
+    def refusal(self, t):
+        """Why not to act on t, or None."""
+        if self.taskers and t["from"] not in self.taskers:
+            return "not an allowed tasker"
+        if time.time() > t["stale"]:
+            return "stale"
+        if t["time"] < self.newest.get(t["from"], 0):
+            return "superseded"                       # a newer task from it got here first
+        return None
+
+    def act(self, t, src_ip):
+        why = self.refusal(t)
+        if why:
+            return self.reply(t, "REJECTED", why, src_ip)
+        self.newest[t["from"]] = t["time"]
         start = t["command"] == "start"
         self.tasking, self.tasking_reason = "executing", ""
         self.reply(t, "RECEIVED", "", src_ip)         # "picked up", tasking="executing"
@@ -396,6 +414,9 @@ def main():
     ap.add_argument("--key")
     ap.add_argument("--ca")
     ap.add_argument("--insecure", action="store_true")
+    ap.add_argument("--tasker", action="append", default=[], metavar="UID",
+                    help="only this tasker may start/stop us (repeatable; default: anyone). Uids can be "
+                    "forged on an unencrypted mesh")
     ap.add_argument("--send", choices=["start", "stop"], help="act as a tasker: send one task")
     ap.add_argument("--to", action="append", default=[], help="with --send: platform uid (repeatable)")
     ap.add_argument("-v", action="store_true")
@@ -410,10 +431,10 @@ def main():
         net = Mesh(a.port, a.iface, a.sa_to, a.endpoint_host, a.reply_via)
     agent = Agent(a.uid, a.callsign or a.uid, net, a.lat, a.lon, a.type,
                   None if a.send else Pipeline())
+    agent.sa_stale, agent.sa_for, agent.taskers = a.sa_stale, a.sa_for, set(a.tasker)
     if isinstance(net, Server):
         net.on_connect = lambda: net.send_sa(agent.sa())
     threading.Thread(target=net.run, args=(agent.on_event,), daemon=True).start()
-    agent.sa_stale, agent.sa_for = a.sa_stale, a.sa_for
     threading.Thread(target=agent.sa_loop, args=(min(5, a.sa_stale / 2),), daemon=True).start()
 
     if not a.send:

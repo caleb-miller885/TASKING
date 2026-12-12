@@ -1,81 +1,107 @@
 package com.atakmap.android.cottasking.plugin.Services;
 
+import com.atakmap.android.cot.detail.CotDetailManager;
+import com.atakmap.android.cottasking.plugin.Data.Platform;
 import com.atakmap.android.cottasking.plugin.Data.TaskingDataRegistry;
+import com.atakmap.android.cottasking.plugin.Panes.TaskingPreferenceFragment;
+import com.atakmap.android.maps.MapItem;
 import com.atakmap.android.maps.MapView;
+import com.atakmap.android.preference.AtakPreferences;
+import com.atakmap.coremap.maps.time.CoordinatedTime;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Everything the plugin runs besides its UI. All of it writes the shared
- * {@link TaskingDataRegistry}:
+ * Everything the plugin runs besides its UI:
  * <ul>
- *   <li>{@link TaskableDetailHandler}: a platform's SA adds or updates it (pipeline, tasking),
- *       and ATAK's stale / removed marker gives its connection;</li>
- *   <li>{@link TaskTracker}: send start/stop, per-platform ack and retries; REQUESTED until the
- *       platform replies;</li>
- *   <li>{@link SpotrepListener}: spot reports (marker + data package) from platforms;</li>
- *   <li>{@link TaskTransport}: CoT in and out (mesh or TAK Server, Commo routes).</li>
+ *   <li>{@link TaskableDetailHandler}: platforms, from their SA, into the data registry;</li>
+ *   <li>{@link TaskTracker}: sends start/stop and follows the replies;</li>
+ *   <li>a one second tick, for the tracker's resends and to redraw the open pane;</li>
+ *   <li>what ATAK already knows, read from its markers: {@link #marker},
+ *       {@link #connection} and {@link #spotreps}.</li>
  * </ul>
  */
-public class TaskingServiceRegistry implements TaskTransport.Receiver {
+public class TaskingServiceRegistry {
 
-    /** Told when a platform in the data registry changed. Called on any thread. */
-    public interface PlatformListener {
-        void onPlatformChanged(String uid);
-    }
+    private static final long TICK_MS = 1000;
 
-    private volatile PlatformListener platformListener;
-
-    public final TaskTransport transport = new TaskTransport();
-    public final TaskableDetailHandler discovery;
-    public final SpotrepListener spotreps;
     public final TaskTracker tracker;
-    public final String selfUid;
-    private final String selfCallsign;
+    private final TaskableDetailHandler platforms;
+    private final MapView mv;
     private final TaskingDataRegistry data;
+    private final Runnable tick = this::tick;
+    private Runnable onTick = () -> { };
 
     public TaskingServiceRegistry(MapView mv, TaskingDataRegistry data) {
+        this.mv = mv;
         this.data = data;
-        selfUid = MapView.getDeviceUid();
-        selfCallsign = mv.getDeviceCallsign();
-        discovery = new TaskableDetailHandler(mv, data, this, selfUid);
-        spotreps = new SpotrepListener(mv, data, this);
-        tracker = new TaskTracker(transport, selfUid, data, this);
+        platforms = new TaskableDetailHandler(mv, data);
+        tracker = new TaskTracker(mv, data);
     }
 
-    public void onStart() {
-        discovery.register();
-        spotreps.register();
+    /** @param onTick run every second on the UI thread */
+    public void onStart(Runnable onTick) {
+        this.onTick = onTick;
+        CotDetailManager.getInstance().registerHandler(platforms);
         tracker.start();
-        transport.start(this);
+        mv.postDelayed(tick, TICK_MS);
     }
 
     public void onStop() {
-        transport.stop();
+        mv.removeCallbacks(tick);
         tracker.stop();
-        spotreps.unregister();
-        discovery.unregister();
+        CotDetailManager.getInstance().unregisterHandler(platforms);
         data.clear();
     }
 
-    public void setPlatformListener(PlatformListener l) {
-        platformListener = l;
+    private void tick() {
+        tracker.tick();
+        onTick.run();
+        mv.postDelayed(tick, TICK_MS);
     }
 
-    /** After changing a platform in the data registry. */
-    void platformChanged(String uid) {
-        PlatformListener l = platformListener;
-        if (l != null) l.onPlatformChanged(uid);
+    /** The platform on the map, or null if ATAK has deleted it. */
+    public MapItem marker(Platform p) {
+        return mv.getMapItem(p.uid);
     }
 
-    /** Sends {@code command} to {@code platformUids} by {@code commsRoute}. */
-    public void task(Task.Command command, List<String> platformUids,
-            TaskTransport.CommsRoute commsRoute) {
-        tracker.send(Task.create(command, platformUids, selfUid, selfCallsign), commsRoute);
+    /**
+     * From the platform's marker. ATAK marks it stale when SA stops and notes when, clears that
+     * when SA comes back, and in time deletes it.
+     */
+    public Platform.Connection connection(Platform p) {
+        MapItem marker = marker(p);
+        if (marker == null) return Platform.Connection.DISCONNECTED;
+        if (!marker.getMetaBoolean("stale", false)) return Platform.Connection.CONNECTED;
+        long now = new CoordinatedTime().getMilliseconds();   // the clock ATAK sets staleTime from
+        return now - marker.getMetaLong("staleTime", now) < disconnectAfterMs()
+                ? Platform.Connection.STALE : Platform.Connection.DISCONNECTED;
     }
 
-    @Override
-    public void onReply(TaskReply reply) {
-        tracker.onReply(reply);
+    private long disconnectAfterMs() {
+        String s = AtakPreferences.getInstance(mv.getContext()).get(
+                TaskingPreferenceFragment.DISCONNECT_AFTER_S,
+                String.valueOf(TaskingPreferenceFragment.DEFAULT_DISCONNECT_AFTER_S));
+        try {
+            return Long.parseLong(s.trim()) * 1000;
+        } catch (NumberFormatException e) {
+            return TaskingPreferenceFragment.DEFAULT_DISCONNECT_AFTER_S * 1000L;
+        }
+    }
+
+    /**
+     * The platforms' spot reports, newest first: the markers ATAK made from CoT that links to a
+     * platform as its parent.
+     */
+    public List<MapItem> spotreps() {
+        List<MapItem> spots = new ArrayList<>();
+        mv.getRootGroup().deepForEachItem(item -> {
+            String parent = item.getMetaString("parent_uid", null);
+            if (parent != null && data.get(parent) != null) spots.add(item);
+            return false;   // keep going
+        });
+        spots.sort((a, b) -> Long.compare(b.getSerialId(), a.getSerialId()));
+        return spots;
     }
 }

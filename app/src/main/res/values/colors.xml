@@ -1,8 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    
     <color name="white">#ffffff</color>
     <color name="darker_gray">#121212</color>
-    <color name="heading_yellow">#dfb228</color>
 
+    <!-- The pane: as in LocalServices, one accent for "you are here", greys for the rest -->
+    <color name="accent">#4fc3f7</color>
+    <color name="pressed">#22ffffff</color>
+    <color name="text_secondary">#a8a8a8</color>
+    <color name="divider">#2c2c2c</color>
+    <color name="disabled">#333333</color>
+    <color name="button_text_disabled">#777777</color>
+
+    <!-- States. Red only ever means something is wrong. -->
+    <color name="state_good">#66bb6a</color>
+    <color name="state_idle">#8a8a8a</color>
+    <color name="state_warn">#ffca28</color>
+    <color name="state_bad">#ff6b60</color>
 </resources>

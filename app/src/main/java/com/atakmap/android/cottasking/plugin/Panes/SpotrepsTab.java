@@ -4,119 +4,147 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Color;
-import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.ImageView;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import com.atakmap.android.cottasking.plugin.Data.Platform;
-import com.atakmap.android.cottasking.plugin.Data.Spotrep;
+import com.atak.plugins.impl.PluginLayoutInflater;
 import com.atakmap.android.cottasking.plugin.Data.TaskingDataRegistry;
+import com.atakmap.android.cottasking.plugin.R;
 import com.atakmap.android.image.ImageGalleryReceiver;
 import com.atakmap.android.ipc.AtakBroadcast;
+import com.atakmap.android.maps.MapItem;
+import com.atakmap.android.maps.MapTouchController;
+import com.atakmap.android.maps.MapView;
+import com.atakmap.android.util.AttachmentManager;
 
 import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
 /**
- * The Spotreps tab: every spot report, grouped by the platform that sent it, newest first.
- * Each row has a thumbnail of its first image; tapping it opens ATAK's own attachment viewer
- * for the marker and pans the map to it.
+ * The Spotreps tab: every platform's spot reports, newest first. ATAK receives, stores and deletes
+ * them (as markers with attachments); this only lists them. Tapping one pans the map to it, and
+ * opens ATAK's attachment viewer if it has imagery.
  */
 final class SpotrepsTab {
 
-    private static final SimpleDateFormat HMS = new SimpleDateFormat("HH:mm:ss", Locale.US);
-    private static final int THUMB_PX = 160;
+    private static final int THUMB_PX = 200;
 
+    private final SimpleDateFormat hms = new SimpleDateFormat("HH:mm:ss", Locale.US);
     private final Context ctx;
     private final TaskingDataRegistry data;
-    private final LinearLayout list;
-    private final TextView empty;
-    /** Decoded thumbnails by file path, so a redraw doesn't decode again. */
+    private final ViewGroup list;
+    private final View empty;
+    /** Decoded thumbnails by file path. */
     private final Map<String, Bitmap> thumbs = new HashMap<>();
+    /** What is drawn now, so an unchanged list isn't rebuilt under the user's finger. */
+    private List<Spot> drawn = new ArrayList<>();
 
-    SpotrepsTab(Context ctx, TaskingDataRegistry data, LinearLayout list, TextView empty) {
+    /** What a row shows. */
+    private static final class Spot {
+        final String uid, title, detail, remarks;
+        final List<File> files;
+
+        Spot(String uid, String title, String detail, String remarks, List<File> files) {
+            this.uid = uid;
+            this.title = title;
+            this.detail = detail;
+            this.remarks = remarks;
+            this.files = files;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (!(o instanceof Spot)) return false;
+            Spot s = (Spot) o;
+            return uid.equals(s.uid) && title.equals(s.title) && detail.equals(s.detail)
+                    && remarks.equals(s.remarks) && files.equals(s.files);
+        }
+
+        @Override
+        public int hashCode() {
+            return uid.hashCode();
+        }
+    }
+
+    SpotrepsTab(Context ctx, TaskingDataRegistry data, ViewGroup list, View empty) {
         this.ctx = ctx;
         this.data = data;
         this.list = list;
         this.empty = empty;
     }
 
-    /** Redraws from the registry. Main thread. */
-    void refresh() {
-        List<Spotrep> all = data.spotreps();
-        Map<String, List<Spotrep>> byPlatform = new LinkedHashMap<>();
-        for (Spotrep s : all) {
-            List<Spotrep> l = byPlatform.get(s.platformUid);
-            if (l == null) byPlatform.put(s.platformUid, l = new ArrayList<>());
-            l.add(s);
-        }
+    /** @param markers newest first */
+    void show(List<MapItem> markers) {
+        List<Spot> spots = new ArrayList<>();
+        for (MapItem m : markers) spots.add(spot(m));
+        if (spots.equals(drawn)) return;
+        drawn = spots;
         list.removeAllViews();
-        for (Map.Entry<String, List<Spotrep>> e : byPlatform.entrySet()) {
-            Platform p = data.get(e.getKey());
-            TextView head = new TextView(ctx);
-            head.setText((p == null ? e.getKey() : p.callsign) + "  (" + e.getValue().size() + ")");
-            head.setTextColor(Color.WHITE);
-            head.setTextSize(15);
-            head.setPadding(0, 14, 0, 4);
-            list.addView(head);
-            for (Spotrep s : e.getValue()) list.addView(row(s));
+        for (Spot s : spots) list.addView(row(s));
+        empty.setVisibility(spots.isEmpty() ? View.VISIBLE : View.GONE);
+    }
+
+    private Spot spot(MapItem m) {
+        String title = m.getTitle();
+        List<File> files = AttachmentManager.getAttachments(m.getUID());
+        String from = data.get(m.getMetaString("parent_uid", "")).callsign;
+        return new Spot(m.getUID(),
+                title == null || title.isEmpty() ? "Spot report" : title,
+                from + "  ·  " + hms.format(new Date(m.getMetaLong("lastUpdateTime", 0)))
+                        + (files.size() > 1 ? "  ·  " + files.size() + " files" : ""),
+                m.getMetaString("remarks", ""), files);
+    }
+
+    private View row(Spot s) {
+        View v = PluginLayoutInflater.inflate(ctx, R.layout.row_spotrep, null);
+        ((TextView) v.findViewById(R.id.row_title)).setText(s.title);
+        ((TextView) v.findViewById(R.id.row_detail)).setText(s.detail);
+        TextView remarks = v.findViewById(R.id.row_remarks);
+        remarks.setText(s.remarks);
+        remarks.setVisibility(s.remarks.isEmpty() ? View.GONE : View.VISIBLE);
+        Bitmap b = thumbnail(s.files);
+        ((ImageView) v.findViewById(R.id.row_image)).setImageBitmap(b);
+        v.findViewById(R.id.row_no_image).setVisibility(b == null ? View.VISIBLE : View.GONE);
+        v.setOnClickListener(x -> open(s));
+        return v;
+    }
+
+    private void open(Spot s) {
+        if (!s.files.isEmpty()) {
+            AtakBroadcast.getInstance().sendBroadcast(
+                    new Intent(ImageGalleryReceiver.VIEW_ATTACHMENTS)
+                            .putExtra("uid", s.uid)
+                            .putExtra("focusmap", true));
+            return;
         }
-        empty.setVisibility(all.isEmpty() ? View.VISIBLE : View.GONE);
+        MapItem marker = MapView.getMapView().getMapItem(s.uid);
+        if (marker != null) MapTouchController.goTo(marker, false);
     }
 
-    private View row(Spotrep s) {
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, 6, 0, 6);
-
-        ImageView thumb = new ImageView(ctx);
-        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        thumb.setBackgroundColor(0xFF2A3440);
-        Bitmap b = thumbnail(s);
-        if (b != null) thumb.setImageBitmap(b);
-        row.addView(thumb, new LinearLayout.LayoutParams(THUMB_PX, THUMB_PX));
-
-        TextView text = new TextView(ctx);
-        String files = s.files.isEmpty() ? "imagery pending" : s.files.size() + " file(s)";
-        text.setText(s.title + "\n" + HMS.format(new Date(s.receivedMs)) + "  ·  " + files
-                + (s.remarks.isEmpty() ? "" : "\n" + s.remarks));
-        text.setTextColor(Color.WHITE);
-        text.setPadding(14, 0, 0, 0);
-        row.addView(text, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        row.setOnClickListener(v -> AtakBroadcast.getInstance().sendBroadcast(
-                new Intent(ImageGalleryReceiver.VIEW_ATTACHMENTS)
-                        .putExtra("uid", s.uid)
-                        .putExtra("focusmap", true)));
-        return row;
-    }
-
-    /** The first attachment that decodes as an image, scaled down; null if none yet. */
-    private Bitmap thumbnail(Spotrep s) {
-        for (File f : s.files) {
+    /** The first file that decodes as an image, scaled down; null if none yet. */
+    private Bitmap thumbnail(List<File> files) {
+        for (File f : files) {
             String path = f.getAbsolutePath();
-            if (thumbs.containsKey(path)) return thumbs.get(path);
-            BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inJustDecodeBounds = true;
-            BitmapFactory.decodeFile(path, o);
-            if (o.outWidth <= 0) continue;   // not an image
-            o.inJustDecodeBounds = false;
-            o.inSampleSize = Math.max(1, Math.min(o.outWidth, o.outHeight) / THUMB_PX);
-            Bitmap b = BitmapFactory.decodeFile(path, o);
+            Bitmap b = thumbs.get(path);
+            if (b == null) {
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(path, o);
+                o.inSampleSize = Math.max(1, Math.min(o.outWidth, o.outHeight) / THUMB_PX);
+                o.inJustDecodeBounds = false;
+                b = BitmapFactory.decodeFile(path, o);
+            }
+            if (b == null) continue;
             thumbs.put(path, b);
-            if (b != null) return b;
+            return b;
         }
         return null;
     }
