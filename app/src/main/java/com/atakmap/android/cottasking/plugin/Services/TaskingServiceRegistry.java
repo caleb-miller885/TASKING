@@ -43,13 +43,13 @@ public class TaskingServiceRegistry {
     public void onStart(Runnable onTick) {
         this.onTick = onTick;
         platforms.register();
-        tracker.start();
+        tracker.register();
         mv.postDelayed(tick, TICK_MS);
     }
 
     public void onStop() {
         mv.removeCallbacks(tick);
-        tracker.stop();
+        tracker.unregister();
         platforms.unregister();
         data.clear();
     }

@@ -27,8 +27,8 @@ import java.util.UUID;
  * A task is sent, then resent every {@link #RETRY_MS} until the platform replies, at most
  * {@link #MAX_ATTEMPTS} times; with no reply it is FAILED. Any reply ends the resends: a long task
  * then follows the platform's replies to the final one. A platform has at most one task in hand: a
- * new one replaces it, so an old Start is never resent after a newer Stop. Everything but
- * {@link #onCotEvent} runs on the UI thread.
+ * new one replaces it, so an old Start is never resent after a newer Stop. Everything but the
+ * reply listener runs on the UI thread.
  */
 public final class TaskTracker {
 
@@ -52,19 +52,28 @@ public final class TaskTracker {
     private final TaskingDataRegistry data;
     /** By platform uid. */
     private final Map<String, Pending> pending = new HashMap<>();
-    private final CotServiceRemote.CotEventListener listener = this::onCotEvent;
+    private CotServiceRemote.CotEventListener replyListener;
 
     TaskTracker(MapView mv, TaskingDataRegistry data) {
         this.mv = mv;
         this.data = data;
     }
 
-    void start() {
-        CommsMapComponent.getInstance().addOnCotEventListener(listener);
+    void register() {
+        CommsMapComponent.getInstance().addOnCotEventListener(replyListener = new CotServiceRemote.CotEventListener() {
+
+            /** Any CoT that ATAK didn't make a map item from. Not the UI thread. */
+            @Override
+            public void onCotEvent(CotEvent event, Bundle extra) {
+                CotDetail reply = TaskSchema.reply(event);
+                if (reply != null) mv.post(() -> onReply(reply));
+            }
+        });
     }
 
-    void stop() {
-        CommsMapComponent.getInstance().removeOnCotEventListener(listener);
+    void unregister() {
+        if (replyListener != null) CommsMapComponent.getInstance().removeOnCotEventListener(replyListener);
+        replyListener = null;
         pending.clear();
     }
 
@@ -125,12 +134,6 @@ public final class TaskTracker {
         pending.remove(platform.uid);
         platform.taskState = Platform.TaskState.FAILED;
         platform.taskStateReason = reason;
-    }
-
-    /** Any CoT that ATAK didn't make a map item from. Not the UI thread. */
-    private void onCotEvent(CotEvent event, Bundle extra) {
-        CotDetail reply = TaskSchema.reply(event);
-        if (reply != null) mv.post(() -> onReply(reply));
     }
 
     private void onReply(CotDetail reply) {
