@@ -7,7 +7,7 @@ import java.util.List;
 /** One taskable platform. UI thread only. */
 public final class Platform {
 
-    /** CONNECTED: SA arriving. STALE: ATAK marked it stale. DISCONNECTED: stale too long, or deleted. */
+    /** CONNECTED: SA arriving. STALE: ATAK marked it stale. DISCONNECTED: ATAK took it off the map. */
     public enum Connection { CONNECTED, STALE, DISCONNECTED }
 
     /** As the platform reports it in its SA. */
@@ -68,8 +68,8 @@ public final class Platform {
     public String taskId;
     /** Where our last task is, or null if we haven't tasked it. Kept until the next task. */
     public TaskState taskState;
-    /** The platform's reason with it, or ours for FAILED; or "". */
-    public String taskStateReason = "";
+    /** Why we marked it FAILED, for the pane; else "". Never from the platform. */
+    public String failReason = "";
 
     public Platform(String uid, String callsign) {
         this.uid = uid;

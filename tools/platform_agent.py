@@ -102,10 +102,9 @@ def task_xml(type_, dest, parent, via_server, ttl=60, preset_uid=None):
     return tid, event_xml(tid, TASK_TYPE, d, stale_s=ttl)
 
 
-def reply_xml(task, me, status, reason, via_server):
+def reply_xml(task, me, status, via_server):
     d = (f'<{DETAIL} type="{task["type"]}" task_uid={quoteattr(task["task_uid"])} '
-         f'dest={quoteattr(task["parent"])} parent={quoteattr(me)} new_status="{status}" '
-         f'reason={quoteattr(reason)}/>')
+         f'dest={quoteattr(task["parent"])} parent={quoteattr(me)} new_status="{status}"/>')
     if via_server:
         d += marti(task["parent"])
     return event_xml(f'{task["task_uid"]}.{status}', STATUS_TYPES[status], d)
@@ -317,8 +316,6 @@ class Agent:
 
     def sa(self):
         d = f'<contact callsign={quoteattr(self.callsign)} endpoint="{self.net.sa_endpoint()}"/>'
-        # A team member: ATAK then reports it stale / back (ITEM_STALE / ITEM_REFRESHED).
-        d += '<__group name="Cyan" role="Team Member"/>'
         if self.battery is not None:
             d += f'<status battery="{int(self.battery)}"/>'   # ATAK's own battery detail
         if self.pipeline:
@@ -350,16 +347,16 @@ class Agent:
             self.net.learn(body["callsign"], body["endpoint"], src_ip)
         elif kind == "reply" and body.get("dest") == self.callsign:
             self.replies.append(body)
-            log.info("reply %s from %s: %s %s", body["task_uid"][:8], body.get("parent"),
-                     body["new_status"], body.get("reason", ""))
+            log.info("reply %s from %s: %s", body["task_uid"][:8], body.get("parent"), body["new_status"])
         elif kind == "task" and self.pipeline and body["dest"] == self.callsign:
             self.on_task(body, src_ip)
 
-    def reply(self, t, status, reason, src_ip):
-        xml = reply_xml(t, self.callsign, status, reason, self.net.via_server)
+    def reply(self, t, status, note, src_ip):
+        """note is for our log only; it is not sent."""
+        xml = reply_xml(t, self.callsign, status, self.net.via_server)
         with self.lock:
             self.seen[t["task_uid"]] = (self.seen[t["task_uid"]][0], xml)
-        log.info("%s %s -> %s %s", t["type"], t["task_uid"][:8], status, reason)
+        log.info("%s %s -> %s %s", t["type"], t["task_uid"][:8], status, note)
         self.net.send_to([t["parent"]], xml, src_ip)
 
     def on_task(self, t, src_ip):

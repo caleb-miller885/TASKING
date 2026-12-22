@@ -21,13 +21,20 @@ public final class TaskingCotProcessor {
     private final MapView mv;
     private final TaskingDataRegistry data;
     private CotDetailHandler taskingDetailHandler;
+    /** On each platform's marker: ATAK set or cleared its "stale". Not the UI thread. */
+    private MapItem.OnMetadataChangedListener staleListener;
 
     public TaskingCotProcessor(MapView mv, TaskingDataRegistry data) {
         this.mv = mv;
         this.data = data;
     }
 
-    public void register() {
+    /**
+     * @param onChanged run, on any thread, after each PLI (ATAK raises no map event for an unchanged
+     *                  one) and when a platform goes stale or comes back
+     */
+    public void register(Runnable onChanged) {
+        staleListener = (item, field) -> onChanged.run();
         CotDetailManager.getInstance().registerHandler(taskingDetailHandler = new CotDetailHandler(TASKING_DETAIL) {
 
             /** On the thread the SA arrived on. */
@@ -35,8 +42,13 @@ public final class TaskingCotProcessor {
             public CommsMapComponent.ImportResult toItemMetadata(MapItem item, CotEvent event, CotDetail tasking) {
                 String uid = event.getUID();
                 if (uid == null || uid.equals(MapView.getDeviceUid())) return CommsMapComponent.ImportResult.IGNORE;
+                item.removeOnMetadataChangedListener("stale", staleListener);   // once per marker
+                item.addOnMetadataChangedListener("stale", staleListener);
                 Platform p = TaskSchema.platform(uid, callsign(event), tasking);
-                mv.post(() -> data.put(p));
+                mv.post(() -> {
+                    data.put(p);
+                    onChanged.run();
+                });
                 return CommsMapComponent.ImportResult.SUCCESS;
             }
 
@@ -51,6 +63,10 @@ public final class TaskingCotProcessor {
     public void unregister() {
         if (taskingDetailHandler != null) CotDetailManager.getInstance().unregisterHandler(taskingDetailHandler);
         taskingDetailHandler = null;
+        for (Platform p : data.all()) {
+            MapItem marker = mv.getMapItem(p.uid);
+            if (marker != null) marker.removeOnMetadataChangedListener("stale", staleListener);
+        }
     }
 
     private static String callsign(CotEvent event) {

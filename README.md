@@ -9,11 +9,11 @@ Server, and see each platform acknowledge it. One schema for both: [docs/SCHEMA.
 |---|---|
 | `CotTaskingPlugin` | entry point: creates the data registry and passes it to the services and the panes |
 | `Data/TaskingDataRegistry`, `Data/Platform` | one `Platform` per uid, from its SA and task replies |
-| `Services/TaskingServiceRegistry` | starts and stops the services, ticks once a second, and reads connection and spot reports from ATAK's own markers |
-| `Services/TaskingCotProcessor` | `<Tasking>` in a platform's PLI → the data registry (battery comes from ATAK's marker) |
+| `Services/TaskingServiceRegistry` | starts and stops the services, hears when imagery arrives, and reads connection and spot reports from ATAK's own markers |
+| `Services/TaskingCotProcessor` | `<Tasking>` in a platform's PLI → the data registry (battery comes from ATAK's marker); hears when ATAK marks a platform stale |
 | `Services/TaskTracker` | sends start/stop/preset, resends to silent platforms (one task in hand per platform), applies replies |
 | `Services/TaskSchema` | the wire format |
-| `Panes/TaskingPaneRegistry`, `Panes/TaskingPane`, `Panes/SpotrepsTab` | the pane and its two tabs, redrawn every second while open |
+| `Panes/TaskingPaneRegistry`, `Panes/TaskingPane`, `Panes/SpotrepsTab` | the pane and its two tabs, redrawn when a platform, spotrep or task changes |
 | `tools/platform_agent.py` | reference platform for non-ATAK systems (mesh or server), also a test tasker |
 
 ## How it works

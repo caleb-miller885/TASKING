@@ -265,8 +265,8 @@ final class TaskingPane {
                 if (sb.length() > 0) append(sb, "  ·  ", R.color.text_secondary);
                 append(sb, p.command + "  ", R.color.white);
                 append(sb, p.taskState.name().replace('_', ' '), stateColor(p.taskState));
-                if (!p.taskStateReason.isEmpty())
-                    append(sb, ": " + p.taskStateReason, R.color.text_secondary);
+                if (!p.failReason.isEmpty())
+                    append(sb, ": " + p.failReason, R.color.text_secondary);
             }
             detail.setText(sb);
             detail.setVisibility(sb.length() == 0 ? View.GONE : View.VISIBLE);

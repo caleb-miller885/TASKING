@@ -34,7 +34,7 @@ server. Callsigns must therefore be unique (a TAK Server limit).
   <point lat="0" lon="0" hae="9999999" ce="9999999" le="9999999"/>
   <detail>
     <Tasking type="START_PIPELINE" task_uid="{uuid}" dest="{tasker callsign}" parent="{platform callsign}"
-             new_status="completed_success" reason="started"/>
+             new_status="completed_success"/>
   </detail>
 </event>
 ```
@@ -46,9 +46,9 @@ server. Callsigns must therefore be unique (a TAK Server limit).
 |---------------------|------------|---------|
 | `accepted`          | `y-a-r`    | a long task: taken on |
 | `in_progress`       | `y-a-p`    | a long task: under way |
-| `rejected`          | `y-c-f-r`  | not acted on (`stale`, `superseded`, `not an allowed tasker`, `unknown preset`) |
-| `completed_success` | `y-c-s`    | done (`reason`: started / stopped / already running / already stopped / preset set / already active) |
-| `completed_failed`  | `y-c-f`    | tried and failed (`reason` says why) |
+| `rejected`          | `y-c-f-r`  | not acted on: past `stale`, superseded by a newer task, not an allowed tasker, or an unknown preset |
+| `completed_success` | `y-c-s`    | done, or already so |
+| `completed_failed`  | `y-c-f`    | tried and failed |
 
 (`completed` and `failed` are also read, as `completed_success` and `completed_failed`.)
 
@@ -68,7 +68,6 @@ act: the reply may be what was lost.
 
 ```xml
 <contact callsign="DRONE-1" endpoint="10.0.0.7:4243:tcp"/>   <!-- mesh: own IP; "*:-1:stcp" via a TAK Server -->
-<__group name="Cyan" role="Team Member"/>                <!-- a team member: see below -->
 <status battery="85"/>                                   <!-- ATAK's own battery detail, percent -->
 <Tasking pipelineStatus="running|paused|stopped" capabilities="PIPELINE_CONTROL,ISR">
   <task name="Area survey" status="executing"/>          <!-- the active task; omit if none -->
@@ -93,8 +92,10 @@ act: the reply may be what was lost.
 
 The SA is the ground truth. Connection is not in it: a tasker reads it from ATAK's marker for the
 platform, which ATAK flags stale when the SA stops (STALE), clears when it comes back (CONNECTED),
-and in time deletes (DISCONNECTED; also shown after the plugin's "Disconnected after" setting).
-Carry `<__group name role>` so ATAK treats the platform as a team member.
+and in time deletes (DISCONNECTED).
+ATAK calls it stale 1.5 × the SA's `start`-to-`stale` time after the last one, so that sets how soon.
+No `<__group>`: that is for people. It would swap the platform's symbol for a team dot and put it in
+that colour's team chat.
 
 `<contact endpoint>` makes the platform a contact (type `a-f-*` only). Over the mesh it must be
 the platform's own reachable `IP:PORT:tcp`, as ATAK's own SA is: ATAK's contact list rejects a
@@ -108,11 +109,11 @@ That lets it be sent to directly.
    on, `in_progress` when it starts, and `completed_success` or `completed_failed` when it ends.
 3. De-duplicate on `task_uid`. For a task already seen, send your latest reply again and do nothing
    else.
-4. Reply `rejected` with reason `stale` if now > `stale`, or `superseded` if `time` is earlier than
+4. Reply `rejected` if now > `stale` (too late), or if `time` is earlier than
    that of a task you already acted on from the same tasker (a delayed start must not undo a newer
    stop).
 5. Commands are idempotent: start when running, stop when stopped, or the preset already active
-   is `completed_success` ("already …"). A preset uid you don't have is `rejected` `unknown preset`.
+   is `completed_success`. A preset uid you don't have is `rejected`.
 6. Always send the final reply (the tasker waits for it), then your PLI straight away.
 7. Address replies to the task's `parent`. Through a server, add
    `<marti><dest callsign="{parent}"/></marti>`.

@@ -19,7 +19,7 @@ import java.util.EnumSet;
  *                    dest="{platform callsign}" parent="{tasker callsign}" [preset_uid=".."]/&gt;
  * Reply: &lt;event uid="{task_uid}.{new_status}" type="y-a-r|y-c-f-r|y-c-s|y-c-f" ...&gt;
  *          &lt;detail&gt;&lt;Tasking type=".." task_uid=".." dest="{tasker callsign}"
- *                    parent="{platform callsign}" reason=".."
+ *                    parent="{platform callsign}"
  *                    new_status="accepted|in_progress|rejected|completed_success|completed_failed"/&gt;
  * PLI (the platform's SA):
  *          &lt;status battery="85"/&gt;   (ATAK's own; read from the marker)

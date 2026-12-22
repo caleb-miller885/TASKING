@@ -5,9 +5,10 @@ import android.content.Context;
 import com.atak.plugins.impl.PluginContextProvider;
 import com.atakmap.android.cottasking.plugin.Data.TaskingDataRegistry;
 import com.atakmap.android.cottasking.plugin.Panes.TaskingPaneRegistry;
-import com.atakmap.android.cottasking.plugin.Panes.TaskingPreferenceFragment;
-import com.atakmap.app.preferences.ToolsPreferenceFragment;
 import com.atakmap.android.cottasking.plugin.Services.TaskingServiceRegistry;
+import com.atakmap.android.maps.MapEvent;
+import com.atakmap.android.maps.MapEventDispatcher;
+import com.atakmap.android.maps.MapItem;
 import com.atakmap.android.maps.MapView;
 
 import gov.tak.api.plugin.IPlugin;
@@ -24,7 +25,8 @@ import gov.tak.platform.marshal.MarshalManager;
  *   <li>{@link TaskingServiceRegistry}: everything that writes it (platforms' SA, the tracker);</li>
  *   <li>{@link TaskingPaneRegistry}: the UI, which draws from it (toolbar button).</li>
  * </ul>
- * The services tick once a second, which redraws the pane if it is open.
+ * The open pane is redrawn when a platform or spotrep changes on the map, and when the services say
+ * something else it shows has.
  */
 public class CotTaskingPlugin implements IPlugin {
 
@@ -36,6 +38,14 @@ public class CotTaskingPlugin implements IPlugin {
     private final TaskingDataRegistry data;
     private TaskingServiceRegistry services;
     private TaskingPaneRegistry paneRegistry;
+
+    /** Not always the UI thread, and the data is UI thread only. */
+    private final MapEventDispatcher.MapEventDispatchListener itemListener = event -> {
+        MapItem item = event.getItem();
+        if (item != null) MapView.getMapView().post(() -> {
+            if (paneRegistry != null) paneRegistry.onItemChanged(item);
+        });
+    };
 
     public CotTaskingPlugin(IServiceController serviceController) {
         pluginContext = serviceController.getService(PluginContextProvider.class).getPluginContext();
@@ -66,18 +76,19 @@ public class CotTaskingPlugin implements IPlugin {
         services = new TaskingServiceRegistry(mv, data);
         paneRegistry = new TaskingPaneRegistry(uiService, pluginContext, mv, services, data);
         services.onStart(paneRegistry::refresh);
+        mv.getMapEventDispatcher().addMapEventListener(MapEvent.ITEM_ADDED, itemListener);
+        mv.getMapEventDispatcher().addMapEventListener(MapEvent.ITEM_REFRESH, itemListener);
+        mv.getMapEventDispatcher().addMapEventListener(MapEvent.ITEM_REMOVED, itemListener);
         uiService.addToolbarItem(toolbarItem);
-        ToolsPreferenceFragment.register(new ToolsPreferenceFragment.ToolPreference(
-                pluginContext.getString(R.string.app_name), "CoT Tasking settings",
-                TaskingPreferenceFragment.KEY, pluginContext.getDrawable(R.drawable.ic_launcher),
-                new TaskingPreferenceFragment(pluginContext)));
     }
 
     @Override
     public void onStop() {
         if (uiService == null) return;
         uiService.removeToolbarItem(toolbarItem);
-        ToolsPreferenceFragment.unregister(TaskingPreferenceFragment.KEY);
+        mv.getMapEventDispatcher().removeMapEventListener(MapEvent.ITEM_ADDED, itemListener);
+        mv.getMapEventDispatcher().removeMapEventListener(MapEvent.ITEM_REFRESH, itemListener);
+        mv.getMapEventDispatcher().removeMapEventListener(MapEvent.ITEM_REMOVED, itemListener);
         if (paneRegistry != null) {
             paneRegistry.onStop();
             paneRegistry = null;

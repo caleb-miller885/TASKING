@@ -1,12 +1,15 @@
 package com.atakmap.android.cottasking.plugin.Services;
 
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+
+import com.atakmap.android.attachment.AttachmentBroadcastReceiver;
 import com.atakmap.android.cottasking.plugin.Data.Platform;
 import com.atakmap.android.cottasking.plugin.Data.TaskingDataRegistry;
-import com.atakmap.android.cottasking.plugin.Panes.TaskingPreferenceFragment;
+import com.atakmap.android.ipc.AtakBroadcast;
 import com.atakmap.android.maps.MapItem;
 import com.atakmap.android.maps.MapView;
-import com.atakmap.android.preference.AtakPreferences;
-import com.atakmap.coremap.maps.time.CoordinatedTime;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -14,23 +17,20 @@ import java.util.List;
 /**
  * Everything the plugin runs besides its UI:
  * <ul>
- *   <li>{@link TaskingCotProcessor}: platforms, from their SA, into the data registry;</li>
+ *   <li>{@link TaskingCotProcessor}: platforms, from their SA, into the data registry, and when they go stale;</li>
  *   <li>{@link TaskTracker}: sends start/stop and follows the replies;</li>
- *   <li>a one second tick, for the tracker's resends and to redraw the open pane;</li>
+ *   <li>a receiver for a spotrep's imagery arriving, which ATAK broadcasts and raises no map event for;</li>
  *   <li>what ATAK already knows, read from its markers: {@link #marker},
  *       {@link #connection}, {@link #battery} and {@link #spotreps}.</li>
  * </ul>
  */
 public class TaskingServiceRegistry {
 
-    private static final long TICK_MS = 1000;
-
     public final TaskTracker tracker;
     private final TaskingCotProcessor platforms;
     private final MapView mv;
     private final TaskingDataRegistry data;
-    private final Runnable tick = this::tick;
-    private Runnable onTick = () -> { };
+    private BroadcastReceiver imageryReceiver;
 
     public TaskingServiceRegistry(MapView mv, TaskingDataRegistry data) {
         this.mv = mv;
@@ -39,25 +39,27 @@ public class TaskingServiceRegistry {
         tracker = new TaskTracker(mv, data);
     }
 
-    /** @param onTick run every second on the UI thread */
-    public void onStart(Runnable onTick) {
-        this.onTick = onTick;
-        platforms.register();
-        tracker.register();
-        mv.postDelayed(tick, TICK_MS);
+    /** @param onChanged run, on any thread, when something the pane shows changed without a map event */
+    public void onStart(Runnable onChanged) {
+        platforms.register(onChanged);
+        tracker.register(onChanged);
+
+        AtakBroadcast.DocumentedIntentFilter filter = new AtakBroadcast.DocumentedIntentFilter();
+        filter.addAction(AttachmentBroadcastReceiver.ATTACHMENT_RECEIVED);
+        AtakBroadcast.getInstance().registerReceiver(imageryReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                onChanged.run();
+            }
+        }, filter);
     }
 
     public void onStop() {
-        mv.removeCallbacks(tick);
+        if (imageryReceiver != null) AtakBroadcast.getInstance().unregisterReceiver(imageryReceiver);
+        imageryReceiver = null;
         tracker.unregister();
         platforms.unregister();
         data.clear();
-    }
-
-    private void tick() {
-        tracker.tick();
-        onTick.run();
-        mv.postDelayed(tick, TICK_MS);
     }
 
     /** The platform on the map, or null if ATAK has deleted it. */
@@ -73,27 +75,14 @@ public class TaskingServiceRegistry {
     }
 
     /**
-     * From the platform's marker. ATAK marks it stale when SA stops and notes when, clears that
-     * when SA comes back, and in time deletes it.
+     * From the platform's marker. ATAK marks it stale when SA stops, clears that when SA comes
+     * back, and in time deletes it (its own stale-item setting).
      */
     public Platform.Connection connection(Platform p) {
         MapItem marker = marker(p);
         if (marker == null) return Platform.Connection.DISCONNECTED;
-        if (!marker.getMetaBoolean("stale", false)) return Platform.Connection.CONNECTED;
-        long now = new CoordinatedTime().getMilliseconds();   // the clock ATAK sets staleTime from
-        return now - marker.getMetaLong("staleTime", now) < disconnectAfterMs()
-                ? Platform.Connection.STALE : Platform.Connection.DISCONNECTED;
-    }
-
-    private long disconnectAfterMs() {
-        String s = AtakPreferences.getInstance(mv.getContext()).get(
-                TaskingPreferenceFragment.DISCONNECT_AFTER_S,
-                String.valueOf(TaskingPreferenceFragment.DEFAULT_DISCONNECT_AFTER_S));
-        try {
-            return Long.parseLong(s.trim()) * 1000;
-        } catch (NumberFormatException e) {
-            return TaskingPreferenceFragment.DEFAULT_DISCONNECT_AFTER_S * 1000L;
-        }
+        return marker.getMetaBoolean("stale", false)
+                ? Platform.Connection.STALE : Platform.Connection.CONNECTED;
     }
 
     /**
