@@ -10,7 +10,7 @@ Server, and see each platform acknowledge it. One schema for both: [docs/SCHEMA.
 | `CotTaskingPlugin` | entry point: creates the data registry and passes it to the services and the panes |
 | `Data/TaskingDataRegistry`, `Data/Platform` | one `Platform` per uid, from its SA and task replies |
 | `Services/TaskingServiceRegistry` | starts and stops the services, ticks once a second, and reads connection and spot reports from ATAK's own markers |
-| `Services/TaskingDetailHandler` | `<Tasking>` in a platform's PLI → the data registry (battery comes from ATAK's marker) |
+| `Services/TaskingCotProcessor` | `<Tasking>` in a platform's PLI → the data registry (battery comes from ATAK's marker) |
 | `Services/TaskTracker` | sends start/stop/preset, resends to silent platforms (one task in hand per platform), applies replies |
 | `Services/TaskSchema` | the wire format |
 | `Panes/TaskingPaneRegistry`, `Panes/TaskingPane`, `Panes/SpotrepsTab` | the pane and its two tabs, redrawn every second while open |

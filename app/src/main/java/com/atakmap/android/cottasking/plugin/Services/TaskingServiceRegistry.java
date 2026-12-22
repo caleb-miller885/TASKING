@@ -1,6 +1,5 @@
 package com.atakmap.android.cottasking.plugin.Services;
 
-import com.atakmap.android.cot.detail.CotDetailManager;
 import com.atakmap.android.cottasking.plugin.Data.Platform;
 import com.atakmap.android.cottasking.plugin.Data.TaskingDataRegistry;
 import com.atakmap.android.cottasking.plugin.Panes.TaskingPreferenceFragment;
@@ -15,7 +14,7 @@ import java.util.List;
 /**
  * Everything the plugin runs besides its UI:
  * <ul>
- *   <li>{@link TaskingDetailHandler}: platforms, from their SA, into the data registry;</li>
+ *   <li>{@link TaskingCotProcessor}: platforms, from their SA, into the data registry;</li>
  *   <li>{@link TaskTracker}: sends start/stop and follows the replies;</li>
  *   <li>a one second tick, for the tracker's resends and to redraw the open pane;</li>
  *   <li>what ATAK already knows, read from its markers: {@link #marker},
@@ -27,7 +26,7 @@ public class TaskingServiceRegistry {
     private static final long TICK_MS = 1000;
 
     public final TaskTracker tracker;
-    private final TaskingDetailHandler platforms;
+    private final TaskingCotProcessor platforms;
     private final MapView mv;
     private final TaskingDataRegistry data;
     private final Runnable tick = this::tick;
@@ -36,14 +35,14 @@ public class TaskingServiceRegistry {
     public TaskingServiceRegistry(MapView mv, TaskingDataRegistry data) {
         this.mv = mv;
         this.data = data;
-        platforms = new TaskingDetailHandler(mv, data);
+        platforms = new TaskingCotProcessor(mv, data);
         tracker = new TaskTracker(mv, data);
     }
 
     /** @param onTick run every second on the UI thread */
     public void onStart(Runnable onTick) {
         this.onTick = onTick;
-        CotDetailManager.getInstance().registerHandler(platforms);
+        platforms.register();
         tracker.start();
         mv.postDelayed(tick, TICK_MS);
     }
@@ -51,7 +50,7 @@ public class TaskingServiceRegistry {
     public void onStop() {
         mv.removeCallbacks(tick);
         tracker.stop();
-        CotDetailManager.getInstance().unregisterHandler(platforms);
+        platforms.unregister();
         data.clear();
     }
 

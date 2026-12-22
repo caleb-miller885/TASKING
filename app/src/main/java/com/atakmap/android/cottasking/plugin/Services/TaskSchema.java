@@ -31,17 +31,19 @@ import java.util.EnumSet;
  * Task and reply types are never mapped by ATAK, so they reach a CoT listener and never the PLI's
  * detail handler.
  */
-final class TaskSchema {
+public final class TaskSchema {
+
+    /** The detail tasks, replies and the PLI all carry. */
+    public static final String TASKING_DETAIL = "Tasking";
+
+    public static final String START_PIPELINE = "START_PIPELINE";
+    public static final String STOP_PIPELINE = "STOP_PIPELINE";
+    public static final String SET_PRESET = "SET_PRESET";
 
     /** {@code t-} = tasking; {@code t-x-} = TAK extension branch. */
     private static final String TASK_TYPE = "t-x-tsk";
-    static final String TASKING_DETAIL = "Tasking";
     /** A platform must not act on a task older than this. */
-    static final int TTL_S = 60;
-
-    static final String START_PIPELINE = "START_PIPELINE";
-    static final String STOP_PIPELINE = "STOP_PIPELINE";
-    static final String SET_PRESET = "SET_PRESET";
+    private static final int TTL_S = 60;
 
     private TaskSchema() {
     }
@@ -50,7 +52,7 @@ final class TaskSchema {
      * @param type      START_PIPELINE, STOP_PIPELINE or SET_PRESET
      * @param presetUid for SET_PRESET, the preset to make active; else null
      */
-    static CotEvent task(String taskUid, String type, String presetUid, String platformCallsign,
+    public static CotEvent task(String taskUid, String type, String presetUid, String platformCallsign,
             String taskerCallsign) {
         CotDetail t = new CotDetail(TASKING_DETAIL);
         t.setAttribute("type", type);
@@ -76,7 +78,7 @@ final class TaskSchema {
     }
 
     /** The {@code <Tasking>} of a task reply, or null if {@code e} isn't one. */
-    static CotDetail reply(CotEvent e) {
+    public static CotDetail reply(CotEvent e) {
         CotDetail detail = e == null ? null : e.getDetail();
         CotDetail t = detail == null ? null : detail.getFirstChildByName(0, TASKING_DETAIL);
         return t != null && t.getAttribute("task_uid") != null
@@ -84,7 +86,7 @@ final class TaskSchema {
     }
 
     /** The task state a reply's {@code new_status} stands for, or null if it isn't one. */
-    static Platform.TaskState state(String newStatus) {
+    public static Platform.TaskState state(String newStatus) {
         if (newStatus == null) return null;
         switch (newStatus.toLowerCase(java.util.Locale.US)) {
             case "accepted": return Platform.TaskState.ACCEPTED;
@@ -97,7 +99,7 @@ final class TaskSchema {
     }
 
     /** A platform from the {@code <Tasking>} of its SA. Missing parts read as empty. */
-    static Platform platform(String uid, String callsign, CotDetail tasking) {
+    public static Platform platform(String uid, String callsign, CotDetail tasking) {
         Platform p = new Platform(uid, callsign);
         p.pipelineStatus = pipelineStatus(tasking.getAttribute("pipelineStatus"));
         String caps = tasking.getAttribute("capabilities");
