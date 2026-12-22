@@ -1,92 +1,129 @@
-# CoT Tasking wire schema (v2: start/stop)
+# CoT Tasking wire schema (v4: <Tasking> by callsign)
 
-One schema for both transports. The `<__task>` element is identical over mesh radios and through a
-TAK Server. A server send also carries `<marti><dest uid="..."/></marti>`: ATAK's comms library
-adds and strips it for you, and a non-ATAK platform adds it itself when it replies through a server.
+One schema for both transports. Tasks, replies and each platform's PLI all carry a `<Tasking>`
+element, identical over mesh radios and through a TAK Server; tasks and replies are addressed by
+callsign. A server send also carries `<marti><dest callsign="..."/></marti>`: ATAK's comms library
+adds and strips it for the tasker, and a non-ATAK platform adds it itself when it replies through a
+server. Callsigns must therefore be unique (a TAK Server limit).
 
 ## Task (tasker → platform)
 
 ```xml
-<event version="2.0" uid="{taskId}" type="t-x-tsk" how="h-e" time="..." start="..." stale="{deadline}">
+<event version="2.0" uid="{task_uid}" type="t-x-tsk" how="h-e" time="..." start="..." stale="{deadline}">
   <point lat="0" lon="0" hae="9999999" ce="9999999" le="9999999"/>
   <detail>
-    <__task id="{taskId}" command="start|stop" from="{taskerUid}" callsign="{taskerCallsign}">
-      <to uid="{platformUid}"/>   <!-- the plugin sends one; platforms accept several -->
-    </__task>
+    <Tasking type="START_PIPELINE" task_uid="{uuid}" dest="{platform callsign}" parent="{tasker callsign}"/>
   </detail>
 </event>
 ```
 
-- The plugin sends each ticked platform its own task.
-- `taskId` (a UUID) is the event uid and `__task@id`. A resend is the same event: same id, `time` and `stale`.
-- `stale` is a deadline: a platform must not act on the task after it (default TTL 60 s).
+| type             | extra attributes | |
+|------------------|------------------|-|
+| `START_PIPELINE` |                  | only sent to platforms with `PIPELINE_CONTROL` |
+| `STOP_PIPELINE`  |                  | only sent to platforms with `PIPELINE_CONTROL` |
+| `SET_PRESET`     | `preset_uid`     | one of the platform's `<preset uid>` |
 
-## Reply (each platform → tasker)
+- The plugin sends each platform its own task. A resend is the same event: same `task_uid`,
+  `time` and `stale`.
+- `stale` is a deadline: a platform must not act on the task after it (TTL 60 s).
+
+## Reply (platform → tasker)
 
 ```xml
-<event version="2.0" uid="{taskId}.{platformUid}.{state}" type="{y-…}" how="h-e" time start stale="+60s">
+<event version="2.0" uid="{task_uid}.{new_status}" type="{y-…}" how="h-e" time start stale="+60s">
   <point lat="0" lon="0" hae="9999999" ce="9999999" le="9999999"/>
-  <detail><__task id="{taskId}" to="{taskerUid}" from="{platformUid}" state="COMPLETE" reason="started"
-                  tasking="ready"/></detail>
+  <detail>
+    <Tasking type="START_PIPELINE" task_uid="{uuid}" dest="{tasker callsign}" parent="{platform callsign}"
+             new_status="completed_success" reason="started"/>
+  </detail>
 </event>
 ```
 
-| state    | type      | meaning |
-|----------|-----------|---------|
-| RECEIVED | `y-a-r`   | picked up; sent before acting |
-| COMPLETE | `y-c-s`   | pipeline is now in the commanded state (`reason`: started / stopped / already running / already stopped) |
-| REJECTED | `y-c-f-r` | not acted on (`stale`, `superseded`, `not an allowed tasker`) |
-| FAILED   | `y-c-f`   | start/stop threw (`reason` says why) |
+`type` and `task_uid` are the task's; `dest` and `parent` are swapped. The tasker matches replies on
+`task_uid` and reads `new_status`; the event type just keeps it out of ATAK's map.
 
-`tasking` is the platform's tasking state as of this reply (`ready` / `executing` / `failed`),
-the same value its SA carries. The tasker shows it as is: replies and SA both drive the tasking
-light, and the tasker never works it out itself. The only local state is "requested" (sent, no
-reply yet), which is never sent anywhere.
+| new_status          | event type | meaning |
+|---------------------|------------|---------|
+| `accepted`          | `y-a-r`    | a long task: taken on |
+| `in_progress`       | `y-a-p`    | a long task: under way |
+| `rejected`          | `y-c-f-r`  | not acted on (`stale`, `superseded`, `not an allowed tasker`, `unknown preset`) |
+| `completed_success` | `y-c-s`    | done (`reason`: started / stopped / already running / already stopped / preset set / already active) |
+| `completed_failed`  | `y-c-f`    | tried and failed (`reason` says why) |
 
-## Advert (in each platform's own SA)
+(`completed` and `failed` are also read, as `completed_success` and `completed_failed`.)
+
+Every task shows the same states on the tasker:
+
+```
+quick:  REQUESTED ──► COMPLETED_SUCCESS | COMPLETED_FAILED | REJECTED
+long:   REQUESTED ──► ACCEPTED ──► IN_PROGRESS ──► COMPLETED_SUCCESS | COMPLETED_FAILED
+                  └─► REJECTED
+```
+
+REQUESTED (sent, no reply yet) and FAILED (no reply to any try, or not a contact so nothing was
+sent) are the tasker's own and never sent. FAILED with no reply doesn't mean the platform didn't
+act: the reply may be what was lost.
+
+## PLI (each platform's own SA)
 
 ```xml
 <contact callsign="DRONE-1" endpoint="10.0.0.7:4243:tcp"/>   <!-- mesh: own IP; "*:-1:stcp" via a TAK Server -->
 <__group name="Cyan" role="Team Member"/>                <!-- a team member: see below -->
-<__taskable pipeline="running|paused|stopped" tasking="ready|executing|failed" reason="..."/>
+<status battery="85"/>                                   <!-- ATAK's own battery detail, percent -->
+<Tasking pipelineStatus="running|paused|stopped" capabilities="PIPELINE_CONTROL,ISR">
+  <task name="Area survey" status="executing"/>          <!-- the active task; omit if none -->
+  <presets active_uid="wide" active_name="Wide area">
+    <preset uid="narrow" name="Narrow FOV"/>
+    <preset uid="wide" name="Wide area"/>
+  </presets>
+</Tasking>
 ```
 
-`pipeline` is `running`, `paused` or `stopped` (anything else reads as stopped). Only start and
-stop are commands; a platform may report `paused` on its own.
+- `<Tasking>` puts the platform in the tasking pane. `pipelineStatus` is `running`, `paused` or
+  `stopped` (anything else reads as stopped). Only start and stop are commands; a platform may
+  report `paused` on its own.
+- `capabilities` (`Capabilities` is also read): comma or space separated. `PIPELINE_CONTROL`: it
+  takes start/stop, so it can be ticked. `ISR`: shown only. Unknown names are ignored.
+- `<task status>` is free text, shown as sent; one containing "fail", "error" or "abort" is shown
+  red.
+- `<presets>`: the operator picks from the `<preset>` list; the active one is `active_uid`
+  (`active_name` is shown). Send SA as soon as it changes.
+- Battery is ATAK's standard `<status battery>`: ATAK puts it on the platform's marker and the pane
+  reads it from there (≤ 20 % red, ≤ 40 % amber).
 
-`tasking` is the platform's own state: `ready`, `executing` (working on a task, from any tasker)
-or `failed` (with `reason`). The SA is the ground truth: a tasker shows a local REQUESTED from
-sending until the platform's first reply, then follows replies and the SA. Connection is not in
-the SA: a tasker reads it from ATAK's marker for the platform, which ATAK flags stale when the SA
-stops (STALE), clears when it comes back (CONNECTED), and in time deletes (DISCONNECTED; also shown
-after the plugin's "Disconnected after" setting). Carry `<__group name role>` so ATAK treats the
-platform as a team member.
+The SA is the ground truth. Connection is not in it: a tasker reads it from ATAK's marker for the
+platform, which ATAK flags stale when the SA stops (STALE), clears when it comes back (CONNECTED),
+and in time deletes (DISCONNECTED; also shown after the plugin's "Disconnected after" setting).
+Carry `<__group name role>` so ATAK treats the platform as a team member.
 
 `<contact endpoint>` makes the platform a contact (type `a-f-*` only). Over the mesh it must be
 the platform's own reachable `IP:PORT:tcp`, as ATAK's own SA is: ATAK's contact list rejects a
 `*` host except in the server-only form `*:-1:stcp` (`NetConnectString.parseConnectString`).
-That lets it be sent to directly. `__taskable` puts
-it in the tasking pane and shows its pipeline state. The state comes from the platform's own SA,
-so it is still right if a reply is lost.
+That lets it be sent to directly.
 
 ## Platform rules
 
-1. Act only if your uid is one of the `<to>` elements.
-2. Reply RECEIVED as soon as the task is parsed.
-3. De-duplicate on `id`. For a task already seen, send your latest reply again and do nothing else.
-4. Reply REJECTED `stale` if now > `stale`, or `superseded` if `time` is earlier than that of a task
-   you already acted on from the same tasker (a delayed start must not undo a newer stop).
-5. Commands are idempotent: start when running (or stop when stopped) is COMPLETE ("already …").
-6. Send exactly one terminal reply. Send SA when tasking becomes `executing`, and again when it
-   becomes `ready` or `failed`, so taskers see the new state straight away.
-7. Address replies to `from`. Through a server, add `<marti><dest uid="{from}"/></marti>`.
+1. Act only on a task whose `dest` is your callsign.
+2. A quick task: reply once, when it is done. A long task: reply `accepted` as soon as you take it
+   on, `in_progress` when it starts, and `completed_success` or `completed_failed` when it ends.
+3. De-duplicate on `task_uid`. For a task already seen, send your latest reply again and do nothing
+   else.
+4. Reply `rejected` with reason `stale` if now > `stale`, or `superseded` if `time` is earlier than
+   that of a task you already acted on from the same tasker (a delayed start must not undo a newer
+   stop).
+5. Commands are idempotent: start when running, stop when stopped, or the preset already active
+   is `completed_success` ("already …"). A preset uid you don't have is `rejected` `unknown preset`.
+6. Always send the final reply (the tasker waits for it), then your PLI straight away.
+7. Address replies to the task's `parent`. Through a server, add
+   `<marti><dest callsign="{parent}"/></marti>`.
 
 ## Delivery
 
-A platform that hasn't replied gets the task again every 5 s, up to 4 attempts, then its row shows
-"No reply to start" (or stop); it may still have acted. A new task to a platform replaces the one being resent. Nothing acknowledges a reply, so
-if a COMPLETE is lost the task stays at RECEIVED. The pipeline state in the platform's SA is the
-backstop.
+The tasker sends a task and waits 10 s. With no reply it sends it again, up to 3 tries 10 s apart,
+then marks it FAILED ("no reply, it may still have acted"). Any reply ends the resends; after that
+the tasker just shows each reply as it comes, and relies on the platform to send the final one. A
+new task to a platform replaces the one being resent (so the pane holds a preset change while one
+is REQUESTED).
 
 ## Spot reports (platform → tasker)
 

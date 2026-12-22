@@ -20,10 +20,7 @@ public final class TaskingDataRegistry {
             platforms.put(p.uid, p);
             return;
         }
-        existing.callsign = p.callsign;
-        existing.pipeline = p.pipeline;
-        existing.tasking = p.tasking;
-        existing.taskReason = p.taskReason;
+        existing.updateFrom(p);
     }
 
     /** The platform, or null if it isn't known. */

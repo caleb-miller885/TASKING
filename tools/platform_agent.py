@@ -1,27 +1,28 @@
 #!/usr/bin/env python3
 """
-Reference platform for the CoT Tasking plugin (start/stop), for platforms that do not run ATAK.
+Reference platform for the CoT Tasking plugin (start/stop/preset), for platforms that do not run ATAK.
 Implements the platform side of docs/SCHEMA.md (the plugin is the tasker side), in either mode:
 
   mesh    SA on mesh multicast 239.2.3.1:6969 with <contact endpoint="IP:PORT:tcp"/> (as ATAK's
           own SA), so ATAK makes it a contact reachable by TCP on PORT. Tasks arrive as unicast
           TCP on PORT. Replies go by TCP to the tasker's SA endpoint (ATAK: :4242).
   server  One TCP/TLS stream to a TAK Server. SA says endpoint "*:-1:stcp"; replies carry
-          <marti><dest uid="TASKER"/></marti> so the server routes them to the tasker only.
+          <marti><dest callsign="TASKER"/></marti> so the server routes them to the tasker only.
 
-The <__task> XML is identical in both modes.
+The <Tasking> XML is identical in both modes; everything is addressed by callsign.
 
   ./platform_agent.py mesh   --uid DRONE-1
   ./platform_agent.py server --uid DRONE-1 --server tak.example:8089 --cert c.pem --key c.key --ca ca.pem
   # act as a tasker (testing), several platforms at once:
-  ./platform_agent.py mesh --uid PC-1 --port 4244 --send start --to DRONE-1 --to DRONE-2
+  ./platform_agent.py mesh --uid PC-1 --port 4244 --send start --to DRONE-1 --to DRONE-2   # callsigns
+  ./platform_agent.py mesh --uid PC-1 --port 4244 --send preset --preset-uid wide --to DRONE-1
 
   # ATAK in an Android emulator (behind its NAT; multicast can't reach it):
   adb emu redir add udp:16969:6969 && adb emu redir add tcp:14242:4242
   ./platform_agent.py mesh --uid DRONE-1 --endpoint-host 10.0.2.2 \
       --sa-to 127.0.0.1:16969 --reply-via 127.0.0.1:14242
 
-Standard library only. Replace Pipeline with the real start/stop.
+Standard library only. Replace Pipeline with the real start/stop and presets.
 """
 import argparse
 import datetime as dt
@@ -36,24 +37,34 @@ import xml.etree.ElementTree as ET
 from xml.sax.saxutils import quoteattr
 
 MCAST_GRP, MCAST_PORT = "239.2.3.1", 6969
-TASK_TYPE, DETAIL = "t-x-tsk", "__task"
-STATE_TYPES = {"RECEIVED": "y-a-r", "COMPLETE": "y-c-s", "REJECTED": "y-c-f-r", "FAILED": "y-c-f"}
-TYPE_STATES = {v: k for k, v in STATE_TYPES.items()}
-TERMINAL = {"COMPLETE", "REJECTED", "FAILED"}
+TASK_TYPE, DETAIL = "t-x-tsk", "Tasking"
+TASK_TYPES = ("START_PIPELINE", "STOP_PIPELINE", "SET_PRESET")
+# new_status -> reply event type (the y- tree: ATAK makes no map items from it). The tasker reads new_status.
+STATUS_TYPES = {"accepted": "y-a-r", "in_progress": "y-a-p", "rejected": "y-c-f-r",
+                "completed_success": "y-c-s", "completed_failed": "y-c-f"}
+FINAL = {"rejected", "completed_success", "completed_failed"}
 REMEMBER_S = 600
 log = logging.getLogger("platform")
 
 
 class Pipeline:
-    """Stand-in. Replace start/stop with the real thing (subprocess, systemctl, an API...)."""
-    def __init__(self):
+    """Stand-in. Replace start/stop/set_preset with the real thing (subprocess, systemctl, an API...)."""
+    def __init__(self, presets, slow=0.0):
         self.running = False
+        self.slow = slow                                # s a start/stop takes (0: instant)
+        self.presets = presets                          # [(uid, name)]
+        self.preset = presets[0][0] if presets else ""  # active preset uid
 
     def start(self):
+        time.sleep(self.slow)
         self.running = True
 
     def stop(self):
+        time.sleep(self.slow)
         self.running = False
+
+    def set_preset(self, uid):
+        self.preset = uid
 
 
 # ── CoT ──────────────────────────────────────────────────────────────────────
@@ -77,26 +88,27 @@ def event_xml(uid, type_, detail, lat=0.0, lon=0.0, stale_s=60, how="h-e"):
             f'<detail>{detail}</detail></event>').encode()
 
 
-def marti(*uids):
-    return "<marti>" + "".join(f"<dest uid={quoteattr(u)}/>" for u in uids) + "</marti>"
+def marti(*callsigns):
+    return "<marti>" + "".join(f"<dest callsign={quoteattr(c)}/>" for c in callsigns) + "</marti>"
 
 
-def task_xml(command, targets, from_uid, callsign, via_server, ttl=60):
+def task_xml(type_, dest, parent, via_server, ttl=60, preset_uid=None):
     tid = str(uuid.uuid4())
-    tos = "".join(f"<to uid={quoteattr(u)}/>" for u in targets)
-    d = (f'<{DETAIL} id="{tid}" command="{command}" from={quoteattr(from_uid)} '
-         f'callsign={quoteattr(callsign)}>{tos}</{DETAIL}>')
+    preset = f" preset_uid={quoteattr(preset_uid)}" if preset_uid else ""
+    d = (f'<{DETAIL} type="{type_}" task_uid="{tid}" dest={quoteattr(dest)} '
+         f'parent={quoteattr(parent)}{preset}/>')
     if via_server:
-        d += marti(*targets)
+        d += marti(dest)
     return tid, event_xml(tid, TASK_TYPE, d, stale_s=ttl)
 
 
-def reply_xml(task, me, state, reason, tasking, via_server):
-    d = (f'<{DETAIL} id={quoteattr(task["id"])} to={quoteattr(task["from"])} from={quoteattr(me)} '
-         f'state="{state}" reason={quoteattr(reason)} tasking="{tasking}"/>')
+def reply_xml(task, me, status, reason, via_server):
+    d = (f'<{DETAIL} type="{task["type"]}" task_uid={quoteattr(task["task_uid"])} '
+         f'dest={quoteattr(task["parent"])} parent={quoteattr(me)} new_status="{status}" '
+         f'reason={quoteattr(reason)}/>')
     if via_server:
-        d += marti(task["from"])
-    return event_xml(f'{task["id"]}.{me}.{state.lower()}', STATE_TYPES[state], d)
+        d += marti(task["parent"])
+    return event_xml(f'{task["task_uid"]}.{status}', STATUS_TYPES[status], d)
 
 
 def parse_event(raw):
@@ -113,16 +125,17 @@ def parse_event(raw):
     type_, td = ev.get("type", ""), detail.find(DETAIL)
     if type_ == TASK_TYPE and td is not None:
         t = dict(td.attrib)
-        t["to"] = [e.get("uid") for e in td.findall("to") if e.get("uid")]
         t["time"], t["stale"] = parse_time(ev.get("time")), parse_time(ev.get("stale"))
-        if t.get("id") and t.get("from") and t.get("command") in ("start", "stop") and t["to"]:
+        ok = t.get("type") in TASK_TYPES and (t["type"] != "SET_PRESET" or t.get("preset_uid"))
+        if ok and t.get("task_uid") and t.get("dest") and t.get("parent"):
             return "task", t
         return None
-    if type_ in TYPE_STATES and td is not None:
+    if td is not None and td.get("new_status") in STATUS_TYPES and td.get("task_uid"):
         return "reply", dict(td.attrib)
     contact = detail.find("contact")
     if contact is not None and contact.get("endpoint"):
-        return "sa", {"uid": ev.get("uid"), "endpoint": contact.get("endpoint")}
+        return "sa", {"callsign": contact.get("callsign") or ev.get("uid"),
+                      "endpoint": contact.get("endpoint")}
     return None
 
 
@@ -162,7 +175,7 @@ class Mesh:
         # SA does ("ip:4242:tcp"): the address taskers can reach this platform on.
         self.endpoint_host = endpoint_host or (iface if iface != "0.0.0.0" else local_ip())
         self.sa_to = [(h, int(p)) for h, p in (x.rsplit(":", 1) for x in sa_to)]
-        self.endpoints = {}     # uid -> (host, port), from SA
+        self.endpoints = {}     # callsign -> (host, port), from SA
         self.tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         self.tx.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 64)
         if iface != "0.0.0.0":
@@ -204,28 +217,28 @@ class Mesh:
             data, peer = s.recvfrom(65536)
             on_event(data, peer[0])
 
-    def learn(self, uid, endpoint, src_ip):
+    def learn(self, callsign, endpoint, src_ip):
         host, port, proto = (endpoint.split(":") + ["", "", ""])[:3]
         if proto in ("tcp", "srctcp") and port.isdigit() and int(port) > 0:
-            self.endpoints[uid] = (src_ip if host in ("*", "") or proto == "srctcp" else host, int(port))
+            self.endpoints[callsign] = (src_ip if host in ("*", "") or proto == "srctcp" else host, int(port))
 
     def send_sa(self, xml):
         self.tx.sendto(xml, (MCAST_GRP, MCAST_PORT))
         for dest in self.sa_to:        # e.g. into an Android emulator, which multicast can't reach
             self.tx.sendto(xml, dest)
 
-    def send_to(self, uids, xml, src_ip=None):
-        """Unicast TCP to each uid (as Commo does for a contact)."""
-        for uid in uids:
-            ep = self.reply_via or self.endpoints.get(uid) or ((src_ip, 4242) if src_ip else None)
+    def send_to(self, callsigns, xml, src_ip=None):
+        """Unicast TCP to each callsign (as Commo does for a contact)."""
+        for cs in callsigns:
+            ep = self.reply_via or self.endpoints.get(cs) or ((src_ip, 4242) if src_ip else None)
             if not ep:
-                log.warning("no endpoint for %s yet (no SA seen); not sent", uid)
+                log.warning("no endpoint for %s yet (no SA seen); not sent", cs)
                 continue
             try:
                 with socket.create_connection(ep, timeout=3) as c:
                     c.sendall(xml)
             except OSError as e:
-                log.warning("TCP to %s %s failed: %s", uid, ep, e)
+                log.warning("TCP to %s %s failed: %s", cs, ep, e)
 
 
 class Server:
@@ -282,7 +295,7 @@ class Server:
 
     send_sa = _send
 
-    def send_to(self, uids, xml, src_ip=None):
+    def send_to(self, callsigns, xml, src_ip=None):
         self._send(xml)      # routing is the <marti> already in the XML
 
 
@@ -292,22 +305,32 @@ class Agent:
     def __init__(self, uid, callsign, net, lat, lon, cot_type, pipeline):
         self.uid, self.callsign, self.net = uid, callsign, net
         self.lat, self.lon, self.cot_type, self.pipeline = lat, lon, cot_type, pipeline
-        self.seen, self.lock = {}, threading.Lock()    # task id -> (time, last reply xml or None)
+        self.seen, self.lock = {}, threading.Lock()    # task_uid -> (last heard, last reply xml or None)
         self.acting = threading.Lock()                 # one task at a time
-        self.newest = {}                               # tasker uid -> time of its newest task
-        self.taskers = set()                           # uids allowed to task us; empty = anyone
+        self.newest = {}                               # tasker callsign -> time of its newest task
+        self.taskers = set()                           # callsigns allowed to task us; empty = anyone
         self.replies = []                              # for --send
-        self.tasking, self.tasking_reason = "ready", ""  # advertised in SA: ready|executing|failed
+        self.battery = None                            # percent, for <status battery>
+        self.capabilities = "PIPELINE_CONTROL,ISR"
+        self.task_name, self.task_status = "", ""      # its active task, advertised in SA
         self.sa_stale, self.sa_for = 60, None          # SA stale window (s); stop SA after (s)
 
     def sa(self):
         d = f'<contact callsign={quoteattr(self.callsign)} endpoint="{self.net.sa_endpoint()}"/>'
         # A team member: ATAK then reports it stale / back (ITEM_STALE / ITEM_REFRESHED).
         d += '<__group name="Cyan" role="Team Member"/>'
+        if self.battery is not None:
+            d += f'<status battery="{int(self.battery)}"/>'   # ATAK's own battery detail
         if self.pipeline:
-            reason = f' reason={quoteattr(self.tasking_reason)}' if self.tasking_reason else ""
-            d += (f'<__taskable pipeline="{"running" if self.pipeline.running else "stopped"}"'
-                  f' tasking="{self.tasking}"{reason}/>')
+            p = self.pipeline
+            names = dict(p.presets)
+            task = (f'<task name={quoteattr(self.task_name)} status={quoteattr(self.task_status)}/>'
+                    if self.task_name or self.task_status else "")
+            presets = "".join(f'<preset uid={quoteattr(u)} name={quoteattr(n)}/>' for u, n in p.presets)
+            d += (f'<Tasking pipelineStatus="{"running" if p.running else "stopped"}"'
+                  f' capabilities={quoteattr(self.capabilities)}>{task}'
+                  f'<presets active_uid={quoteattr(p.preset)} active_name={quoteattr(names.get(p.preset, ""))}>'
+                  f'{presets}</presets></Tasking>')
         return event_xml(self.uid, self.cot_type, d, self.lat, self.lon,
                          stale_s=self.sa_stale, how="m-g")
 
@@ -324,67 +347,83 @@ class Agent:
             return
         kind, body = parsed
         if kind == "sa":
-            self.net.learn(body["uid"], body["endpoint"], src_ip)
-        elif kind == "reply" and body.get("to") == self.uid:
+            self.net.learn(body["callsign"], body["endpoint"], src_ip)
+        elif kind == "reply" and body.get("dest") == self.callsign:
             self.replies.append(body)
-            log.info("reply %s from %s: %s %s tasking=%s", body["id"][:8], body.get("from"),
-                     body.get("state"), body.get("reason", ""), body.get("tasking"))
-        elif kind == "task" and self.pipeline and self.uid in body["to"]:
+            log.info("reply %s from %s: %s %s", body["task_uid"][:8], body.get("parent"),
+                     body["new_status"], body.get("reason", ""))
+        elif kind == "task" and self.pipeline and body["dest"] == self.callsign:
             self.on_task(body, src_ip)
 
-    def reply(self, t, state, reason, src_ip):
-        xml = reply_xml(t, self.uid, state, reason, self.tasking, self.net.via_server)
+    def reply(self, t, status, reason, src_ip):
+        xml = reply_xml(t, self.callsign, status, reason, self.net.via_server)
         with self.lock:
-            self.seen[t["id"]] = (self.seen[t["id"]][0], xml)
-        log.info("%s %s -> %s %s", t["command"], t["id"][:8], state, reason)
-        self.net.send_to([t["from"]], xml, src_ip)
+            self.seen[t["task_uid"]] = (self.seen[t["task_uid"]][0], xml)
+        log.info("%s %s -> %s %s", t["type"], t["task_uid"][:8], status, reason)
+        self.net.send_to([t["parent"]], xml, src_ip)
 
     def on_task(self, t, src_ip):
+        tid = t["task_uid"]
         with self.lock:
             now = time.time()
             for k in [k for k, (ts, _) in self.seen.items() if ts < now - REMEMBER_S]:
                 del self.seen[k]
-            dup = t["id"] in self.seen
-            last = self.seen[t["id"]][1] if dup else None
-            if not dup:
-                self.seen[t["id"]] = (now, None)
-        if dup:                                       # resend: repeat answer, never re-run
+            dup = tid in self.seen
+            last = self.seen[tid][1] if dup else None
+            # remembered for REMEMBER_S after it was last heard: a long task keeps being resent
+            self.seen[tid] = (now, last)
+        if dup:                                       # resend: repeat latest reply, never re-run
             if last:
-                self.net.send_to([t["from"]], last, src_ip)
+                self.net.send_to([t["parent"]], last, src_ip)
             return
         with self.acting:
             self.act(t, src_ip)
 
     def refusal(self, t):
         """Why not to act on t, or None."""
-        if self.taskers and t["from"] not in self.taskers:
+        if self.taskers and t["parent"] not in self.taskers:
             return "not an allowed tasker"
         if time.time() > t["stale"]:
             return "stale"
-        if t["time"] < self.newest.get(t["from"], 0):
+        if t["time"] < self.newest.get(t["parent"], 0):
             return "superseded"                       # a newer task from it got here first
         return None
 
     def act(self, t, src_ip):
         why = self.refusal(t)
         if why:
-            return self.reply(t, "REJECTED", why, src_ip)
-        self.newest[t["from"]] = t["time"]
-        start = t["command"] == "start"
-        self.tasking, self.tasking_reason = "executing", ""
-        self.reply(t, "RECEIVED", "", src_ip)         # "picked up", tasking="executing"
-        self.net.send_sa(self.sa())
+            return self.reply(t, "rejected", why, src_ip)
+        self.newest[t["parent"]] = t["time"]
+        p = self.pipeline
+        if t["type"] == "SET_PRESET" and t["preset_uid"] not in dict(p.presets):
+            return self.reply(t, "rejected", "unknown preset", src_ip)
+        long_task = t["type"] != "SET_PRESET" and p.slow > 0
+        if long_task:                                 # one that takes time: accepted, in_progress
+            self.reply(t, "accepted", "", src_ip)
+            self.reply(t, "in_progress", "", src_ip)
         try:
-            if self.pipeline.running == start:
-                note = "already running" if start else "already stopped"
+            if t["type"] == "SET_PRESET":
+                if p.preset == t["preset_uid"]:
+                    note = "already active"
+                else:
+                    p.set_preset(t["preset_uid"])
+                    note = "preset set"
             else:
-                self.pipeline.start() if start else self.pipeline.stop()
-                note = "started" if start else "stopped"
-            self.tasking = "ready"
-            self.reply(t, "COMPLETE", note, src_ip)
+                start = t["type"] == "START_PIPELINE"
+                if p.running == start:
+                    note = "already running" if start else "already stopped"
+                else:
+                    if self.task_name:
+                        self.task_status = "starting" if start else "stopping"
+                        self.net.send_sa(self.sa())
+                    p.start() if start else p.stop()
+                    note = "started" if start else "stopped"
+                if self.task_name:
+                    self.task_status = "executing" if p.running else "idle"
+            self.reply(t, "completed_success", note, src_ip)
         except Exception as e:     # noqa: BLE001 - any pipeline failure is reported
-            self.tasking, self.tasking_reason = "failed", str(e)
-            self.reply(t, "FAILED", str(e), src_ip)
+            self.task_status = "failed: " + str(e)
+            self.reply(t, "completed_failed", str(e), src_ip)
         self.net.send_sa(self.sa())                   # advertise the new state now
 
 
@@ -415,10 +454,18 @@ def main():
     ap.add_argument("--ca")
     ap.add_argument("--insecure", action="store_true")
     ap.add_argument("--tasker", action="append", default=[], metavar="UID",
-                    help="only this tasker may start/stop us (repeatable; default: anyone). Uids can be "
+                    help="only this tasker callsign may task us (repeatable; default: anyone). Callsigns can be "
                     "forged on an unencrypted mesh")
-    ap.add_argument("--send", choices=["start", "stop"], help="act as a tasker: send one task")
-    ap.add_argument("--to", action="append", default=[], help="with --send: platform uid (repeatable)")
+    ap.add_argument("--battery", type=float, help="battery %% to report in SA; drains 1%% a minute")
+    ap.add_argument("--capabilities", default="PIPELINE_CONTROL,ISR", help="advertised in <Tasking>")
+    ap.add_argument("--task", default="Area survey", help="name of the active task in SA ('' for none)")
+    ap.add_argument("--presets", default="narrow=Narrow FOV,wide=Wide area,night=Night IR",
+                    help="UID=NAME,... (the first is active at start)")
+    ap.add_argument("--slow", type=float, default=0.0, metavar="S",
+                    help="start/stop take S seconds: accepted, in_progress, then completed (the long-task flow)")
+    ap.add_argument("--send", choices=["start", "stop", "preset"], help="act as a tasker: send one task")
+    ap.add_argument("--preset-uid", help="with --send preset: the preset to make active")
+    ap.add_argument("--to", action="append", default=[], help="with --send: platform callsign (repeatable)")
     ap.add_argument("-v", action="store_true")
     a = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if a.v else logging.INFO, format="%(asctime)s %(message)s")
@@ -429,9 +476,13 @@ def main():
         net = Server(a.server, a.cert, a.key, a.ca, a.insecure)
     else:
         net = Mesh(a.port, a.iface, a.sa_to, a.endpoint_host, a.reply_via)
+    presets = [tuple(x.split("=", 1)) if "=" in x else (x, x)
+               for x in (x.strip() for x in a.presets.split(",")) if x]
     agent = Agent(a.uid, a.callsign or a.uid, net, a.lat, a.lon, a.type,
-                  None if a.send else Pipeline())
+                  None if a.send else Pipeline(presets, a.slow))
     agent.sa_stale, agent.sa_for, agent.taskers = a.sa_stale, a.sa_for, set(a.tasker)
+    agent.battery, agent.capabilities = a.battery, a.capabilities
+    agent.task_name, agent.task_status = a.task, "idle" if a.task else ""
     if isinstance(net, Server):
         net.on_connect = lambda: net.send_sa(agent.sa())
     threading.Thread(target=net.run, args=(agent.on_event,), daemon=True).start()
@@ -439,22 +490,34 @@ def main():
 
     if not a.send:
         while True:
-            time.sleep(3600)
+            time.sleep(60)
+            if agent.battery is not None:
+                agent.battery = max(0.0, agent.battery - 1)
 
     if not a.to:
         ap.error("--send needs at least one --to")
+    if a.send == "preset" and not a.preset_uid:
+        ap.error("--send preset needs --preset-uid")
     time.sleep(6)       # let SAs arrive so endpoints are known
-    tid, xml = task_xml(a.send, a.to, a.uid, agent.callsign, net.via_server)
-    pending = set(a.to)
-    for _ in range(4):                                # resend only to the silent ones
-        net.send_to(sorted(pending), xml)
-        time.sleep(5)
-        pending -= {r["from"] for r in agent.replies if r["id"] == tid}
-        if not pending:
+    type_ = {"start": "START_PIPELINE", "stop": "STOP_PIPELINE", "preset": "SET_PRESET"}[a.send]
+    tasks = {cs: task_xml(type_, cs, agent.callsign, net.via_server,
+                          preset_uid=a.preset_uid if a.send == "preset" else None) for cs in a.to}
+
+    def statuses(cs):
+        return [r["new_status"] for r in agent.replies if r["task_uid"] == tasks[cs][0]]
+
+    for _ in range(3):                                # as the plugin: 3 tries, 10 s apart
+        silent = [cs for cs in a.to if not statuses(cs)]
+        if not silent:
             break
-    time.sleep(2)
-    for uid in a.to:
-        print(uid, [r["state"] for r in agent.replies if r["id"] == tid and r["from"] == uid] or "no reply")
+        for cs in silent:
+            net.send_to([cs], tasks[cs][1])
+        time.sleep(10)
+    deadline = time.time() + 120                      # then wait for the final replies
+    while time.time() < deadline and any(statuses(cs) and not FINAL & set(statuses(cs)) for cs in a.to):
+        time.sleep(1)
+    for cs in a.to:
+        print(cs, statuses(cs) or "no reply (failed)")
 
 
 if __name__ == "__main__":

@@ -10,16 +10,16 @@ import com.atakmap.coremap.cot.event.CotDetail;
 import com.atakmap.coremap.cot.event.CotEvent;
 
 /**
- * Platforms from their SA: one carrying {@code <__taskable pipeline tasking reason>} is put in the
- * {@link TaskingDataRegistry}.
+ * Platforms from their SA: one carrying {@code <Tasking>} is put in the {@link TaskingDataRegistry}.
+ * Battery is not read here: ATAK's own handler puts {@code <status battery>} on the marker.
  */
-final class TaskableDetailHandler extends CotDetailHandler {
+final class TaskingDetailHandler extends CotDetailHandler {
 
     private final MapView mv;
     private final TaskingDataRegistry data;
 
-    TaskableDetailHandler(MapView mv, TaskingDataRegistry data) {
-        super(TaskSchema.TASKABLE_DETAIL);
+    TaskingDetailHandler(MapView mv, TaskingDataRegistry data) {
+        super(TaskSchema.TASKING_DETAIL);
         this.mv = mv;
         this.data = data;
     }
@@ -29,11 +29,7 @@ final class TaskableDetailHandler extends CotDetailHandler {
     public ImportResult toItemMetadata(MapItem item, CotEvent event, CotDetail d) {
         String uid = event.getUID();
         if (uid == null || uid.equals(MapView.getDeviceUid())) return ImportResult.IGNORE;
-        String reason = d.getAttribute("reason");
-        Platform p = new Platform(uid, callsign(event),
-                TaskSchema.pipeline(d.getAttribute("pipeline")),
-                TaskSchema.tasking(d.getAttribute("tasking")),
-                reason == null ? "" : reason);
+        Platform p = TaskSchema.platform(uid, callsign(event), d);
         mv.post(() -> data.put(p));
         return ImportResult.SUCCESS;
     }

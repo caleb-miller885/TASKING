@@ -15,11 +15,11 @@ import java.util.List;
 /**
  * Everything the plugin runs besides its UI:
  * <ul>
- *   <li>{@link TaskableDetailHandler}: platforms, from their SA, into the data registry;</li>
+ *   <li>{@link TaskingDetailHandler}: platforms, from their SA, into the data registry;</li>
  *   <li>{@link TaskTracker}: sends start/stop and follows the replies;</li>
  *   <li>a one second tick, for the tracker's resends and to redraw the open pane;</li>
  *   <li>what ATAK already knows, read from its markers: {@link #marker},
- *       {@link #connection} and {@link #spotreps}.</li>
+ *       {@link #connection}, {@link #battery} and {@link #spotreps}.</li>
  * </ul>
  */
 public class TaskingServiceRegistry {
@@ -27,7 +27,7 @@ public class TaskingServiceRegistry {
     private static final long TICK_MS = 1000;
 
     public final TaskTracker tracker;
-    private final TaskableDetailHandler platforms;
+    private final TaskingDetailHandler platforms;
     private final MapView mv;
     private final TaskingDataRegistry data;
     private final Runnable tick = this::tick;
@@ -36,7 +36,7 @@ public class TaskingServiceRegistry {
     public TaskingServiceRegistry(MapView mv, TaskingDataRegistry data) {
         this.mv = mv;
         this.data = data;
-        platforms = new TaskableDetailHandler(mv, data);
+        platforms = new TaskingDetailHandler(mv, data);
         tracker = new TaskTracker(mv, data);
     }
 
@@ -64,6 +64,13 @@ public class TaskingServiceRegistry {
     /** The platform on the map, or null if ATAK has deleted it. */
     public MapItem marker(Platform p) {
         return mv.getMapItem(p.uid);
+    }
+
+    /** Battery percent from the platform's {@code <status battery>}, as ATAK put it on the marker; -1 if unknown. */
+    public int battery(Platform p) {
+        MapItem marker = marker(p);
+        long b = marker == null ? -1 : marker.getMetaLong("battery", -1);
+        return b >= 0 && b <= 100 ? (int) b : -1;
     }
 
     /**
