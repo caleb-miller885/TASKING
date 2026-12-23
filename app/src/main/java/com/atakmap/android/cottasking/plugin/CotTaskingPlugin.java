@@ -63,7 +63,7 @@ public class CotTaskingPlugin implements IPlugin {
                 .setListener(new ToolbarItemAdapter() {
                     @Override
                     public void onClick(ToolbarItem item) {
-                        if (paneRegistry != null) paneRegistry.showTaskingPane();
+                        if (paneRegistry != null) paneRegistry.showLandingPane();
                     }
                 })
                 .setIdentifier(pluginContext.getPackageName())

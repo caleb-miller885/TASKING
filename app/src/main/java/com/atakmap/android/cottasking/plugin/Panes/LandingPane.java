@@ -22,47 +22,45 @@ import com.atakmap.android.maps.MapView;
 import com.atakmap.commoncommo.CoTSendMethod;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 import gov.tak.api.ui.Pane;
 import gov.tak.api.ui.PaneBuilder;
 
 /**
- * Two tabs. Platforms: tick platforms (those with PIPELINE_CONTROL), then Start or Stop; tap a
- * row's preset to change it; each row says what matters about that platform now. Spotreps:
- * {@link SpotrepsTab}.
+ * The main pane, the platforms: tick some (those with PIPELINE_CONTROL), then Start or Stop; tap a
+ * row's preset to change it; each row says what matters about that platform now.
  */
-final class TaskingPane {
+final class LandingPane {
 
     /** Auto is Commo's choice: mesh if it heard the platform directly lately, else the server. */
     private static final String[] ROUTE_NAMES = { "Auto", "Mesh", "TAK Server" };
     private static final CoTSendMethod[] ROUTES = {
             CoTSendMethod.ANY, CoTSendMethod.POINT_TO_POINT, CoTSendMethod.TAK_SERVER };
 
-    final Pane pane;
+    private final Pane pane;
 
     private final Context ctx;
     private final MapView mv;
     private final TaskingServiceRegistry services;
     private final TaskingDataRegistry data;
     private final ViewGroup platformsList;
-    private final View tvNoPlatforms, tabPlatforms, tabSpotreps;
-    private final TextView btnPlatforms, btnSpotreps, btnSelectAll, btnRoute, btnStart, btnStop;
-    private final SpotrepsTab spotrepsTab;
+    private final View tvNoPlatforms;
+    private final TextView btnSelectAll, btnRoute, btnStart, btnStop;
+    private final PaneTabs tabs;
     /** Made once per platform and updated in place, so a redraw never swallows a tap. */
     private final Map<Platform, Row> rows = new LinkedHashMap<>();
     /** Index into {@link #ROUTES}. */
     private int route;
 
-    TaskingPane(Context pluginContext, MapView mv, TaskingServiceRegistry services,
-            TaskingDataRegistry data) {
+    LandingPane(Context pluginContext, MapView mv, TaskingServiceRegistry services,
+            TaskingDataRegistry data, TaskingPaneRegistry registry) {
         this.ctx = pluginContext;
         this.mv = mv;
         this.services = services;
         this.data = data;
 
-        View root = PluginLayoutInflater.inflate(ctx, R.layout.tasking_pane, null);
+        View root = PluginLayoutInflater.inflate(ctx, R.layout.landing_pane, null);
         platformsList = root.findViewById(R.id.platforms);
         platformsList.setSaveFromParentEnabled(false);   // rows share view ids
         tvNoPlatforms = root.findViewById(R.id.tv_no_platforms);
@@ -75,15 +73,7 @@ final class TaskingPane {
         btnStop = root.findViewById(R.id.btn_stop);
         btnStop.setOnClickListener(v -> send(false));
 
-        tabPlatforms = root.findViewById(R.id.tab_platforms);
-        tabSpotreps = root.findViewById(R.id.tab_spotreps);
-        spotrepsTab = new SpotrepsTab(ctx, data, root.findViewById(R.id.spotreps),
-                root.findViewById(R.id.tv_no_spotreps));
-        btnPlatforms = root.findViewById(R.id.tab_btn_platforms);
-        btnPlatforms.setOnClickListener(v -> showTab(false));
-        btnSpotreps = root.findViewById(R.id.tab_btn_spotreps);
-        btnSpotreps.setOnClickListener(v -> showTab(true));
-        showTab(false);
+        tabs = new PaneTabs(root, registry, false);
 
         pane = new PaneBuilder(root)
                 .setMetaValue(Pane.RELATIVE_LOCATION, Pane.Location.Default)
@@ -93,12 +83,8 @@ final class TaskingPane {
                 .build();
     }
 
-    private void showTab(boolean spotreps) {
-        tabPlatforms.setVisibility(spotreps ? View.GONE : View.VISIBLE);
-        tabSpotreps.setVisibility(spotreps ? View.VISIBLE : View.GONE);
-        btnPlatforms.setSelected(!spotreps);
-        btnSpotreps.setSelected(spotreps);
-        refresh();
+    Pane getPane() {
+        return pane;
     }
 
     /** Redraws everything. */
@@ -110,11 +96,7 @@ final class TaskingPane {
         }
         tvNoPlatforms.setVisibility(rows.isEmpty() ? View.VISIBLE : View.GONE);
         showActions();
-
-        List<MapItem> spots = services.spotreps();
-        spotrepsTab.show(spots);
-        btnPlatforms.setText("Platforms  " + rows.size());
-        btnSpotreps.setText("Spotreps  " + spots.size());
+        tabs.showCounts(rows.size(), services.spotreps().size());
     }
 
     /** The buttons say how many platforms they will task, and by which route. */

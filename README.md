@@ -13,7 +13,9 @@ Server, and see each platform acknowledge it. One schema for both: [docs/SCHEMA.
 | `Services/TaskingCotProcessor` | `<Tasking>` in a platform's PLI → the data registry (battery comes from ATAK's marker); hears when ATAK marks a platform stale |
 | `Services/TaskTracker` | sends start/stop/preset, resends to silent platforms (one task in hand per platform), applies replies |
 | `Services/TaskSchema` | the wire format |
-| `Panes/TaskingPaneRegistry`, `Panes/TaskingPane`, `Panes/SpotrepsTab` | the pane and its two tabs, redrawn when a platform, spotrep or task changes |
+| `Panes/TaskingPaneRegistry` | opens the panes, one at a time, and redraws the open one when a platform, spotrep or task changes |
+| `Panes/LandingPane`, `Panes/SpotrepsPane` | the platforms (main pane) and the spot reports |
+| `Panes/PaneTabs` | the tabs at the top of both, to switch between them |
 | `tools/platform_agent.py` | reference platform for non-ATAK systems (mesh or server), also a test tasker |
 
 ## How it works

@@ -12,6 +12,7 @@ import android.widget.TextView;
 import com.atak.plugins.impl.PluginLayoutInflater;
 import com.atakmap.android.cottasking.plugin.Data.TaskingDataRegistry;
 import com.atakmap.android.cottasking.plugin.R;
+import com.atakmap.android.cottasking.plugin.Services.TaskingServiceRegistry;
 import com.atakmap.android.image.ImageGalleryReceiver;
 import com.atakmap.android.ipc.AtakBroadcast;
 import com.atakmap.android.maps.MapItem;
@@ -28,17 +29,23 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import gov.tak.api.ui.Pane;
+import gov.tak.api.ui.PaneBuilder;
+
 /**
- * The Spotreps tab: every platform's spot reports, newest first. ATAK receives, stores and deletes
+ * The spotreps pane: every platform's spot reports, newest first. ATAK receives, stores and deletes
  * them (as markers with attachments); this only lists them. Tapping one pans the map to it, and
  * opens ATAK's attachment viewer if it has imagery.
  */
-final class SpotrepsTab {
+final class SpotrepsPane {
 
     private static final int THUMB_PX = 200;
 
     private final SimpleDateFormat hms = new SimpleDateFormat("HH:mm:ss", Locale.US);
+    private final Pane pane;
+    private final PaneTabs tabs;
     private final Context ctx;
+    private final TaskingServiceRegistry services;
     private final TaskingDataRegistry data;
     private final ViewGroup list;
     private final View empty;
@@ -74,17 +81,34 @@ final class SpotrepsTab {
         }
     }
 
-    SpotrepsTab(Context ctx, TaskingDataRegistry data, ViewGroup list, View empty) {
-        this.ctx = ctx;
+    SpotrepsPane(Context pluginContext, TaskingServiceRegistry services, TaskingDataRegistry data,
+            TaskingPaneRegistry registry) {
+        this.ctx = pluginContext;
+        this.services = services;
         this.data = data;
-        this.list = list;
-        this.empty = empty;
+
+        View root = PluginLayoutInflater.inflate(ctx, R.layout.spotreps_pane, null);
+        list = root.findViewById(R.id.spotreps);
+        empty = root.findViewById(R.id.tv_no_spotreps);
+        tabs = new PaneTabs(root, registry, true);
+
+        pane = new PaneBuilder(root)
+                .setMetaValue(Pane.RELATIVE_LOCATION, Pane.Location.Default)
+                .setMetaValue(Pane.PREFERRED_WIDTH_RATIO, 0.4D)
+                .setMetaValue(Pane.PREFERRED_HEIGHT_RATIO, 0.6D)
+                .setMetaValue(Pane.RETAIN, true)   // stays open under another pane
+                .build();
     }
 
-    /** @param markers newest first */
-    void show(List<MapItem> markers) {
+    Pane getPane() {
+        return pane;
+    }
+
+    /** Redraws everything. */
+    void refresh() {
         List<Spot> spots = new ArrayList<>();
-        for (MapItem m : markers) spots.add(spot(m));
+        for (MapItem m : services.spotreps()) spots.add(spot(m));   // newest first
+        tabs.showCounts(data.all().size(), spots.size());
         if (spots.equals(drawn)) return;
         drawn = spots;
         list.removeAllViews();
