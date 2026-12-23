@@ -8,6 +8,7 @@ import com.atakmap.android.maps.MapItem;
 import com.atakmap.android.maps.MapView;
 
 import gov.tak.api.ui.IHostUIService;
+import gov.tak.api.ui.Pane;
 
 /** The plugin's UI. The pane is built the first time it is opened. */
 public class TaskingPaneRegistry {
@@ -19,10 +20,8 @@ public class TaskingPaneRegistry {
     private final TaskingDataRegistry data;
 
     private TaskingPane taskingPane;
-    private final Runnable redraw = () -> {
-        if (isOpen()) taskingPane.refresh();
-    };
-    /** It isn't redrawn while hidden, so catch up when it is back. */
+    private final Runnable redraw = this::redraw;
+    /** It isn't redrawn while hidden, so catch up when it is shown. */
     private final IHostUIService.IPaneLifecycleListener lifecycle =
             new IHostUIService.IPaneLifecycleListener() {
                 @Override
@@ -44,12 +43,21 @@ public class TaskingPaneRegistry {
         this.data = data;
     }
 
-    /** Toolbar button. */
-    public void showTaskingPane() {
+    private TaskingPane getTaskingPane() {
         if (taskingPane == null)
             taskingPane = new TaskingPane(pluginContext, mv, services, data);
-        taskingPane.refresh();
-        if (!uiService.isPaneVisible(taskingPane.pane)) uiService.showPane(taskingPane.pane, lifecycle);
+        return taskingPane;
+    }
+
+    /**
+     * Toolbar button. The pane is retained, and showPane won't bring one to the front from under
+     * another, so it is closed and shown again. closePane is queued: the show must queue behind it.
+     */
+    public void showTaskingPane() {
+        Pane pane = getTaskingPane().pane;
+        if (uiService.isPaneVisible(pane)) return;
+        uiService.closePane(pane);
+        uiService.queueEvent(() -> uiService.showPane(pane, lifecycle));
     }
 
     /** A map item was added, changed or removed: redraws if it is a platform or one's spotrep. UI thread. */
@@ -64,12 +72,12 @@ public class TaskingPaneRegistry {
         mv.post(redraw);
     }
 
-    public void onStop() {
-        mv.removeCallbacks(redraw);
-        if (isOpen()) uiService.closePane(taskingPane.pane);
+    private void redraw() {
+        if (taskingPane != null && uiService.isPaneVisible(taskingPane.pane)) taskingPane.refresh();
     }
 
-    private boolean isOpen() {
-        return taskingPane != null && uiService.isPaneVisible(taskingPane.pane);
+    public void onStop() {
+        mv.removeCallbacks(redraw);
+        if (taskingPane != null) uiService.closePane(taskingPane.pane);   // even if under another
     }
 }

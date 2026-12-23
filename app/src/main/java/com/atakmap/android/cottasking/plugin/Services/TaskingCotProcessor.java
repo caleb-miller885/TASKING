@@ -12,6 +12,9 @@ import com.atakmap.comms.CommsMapComponent;
 import com.atakmap.coremap.cot.event.CotDetail;
 import com.atakmap.coremap.cot.event.CotEvent;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
 /**
  * Platforms from their SA: one carrying {@code <Tasking>} is put in the {@link TaskingDataRegistry}.
  * Battery is not read here: ATAK's own handler puts {@code <status battery>} on the marker.
@@ -23,6 +26,8 @@ public final class TaskingCotProcessor {
     private CotDetailHandler taskingDetailHandler;
     /** On each platform's marker: ATAK set or cleared its "stale". Not the UI thread. */
     private MapItem.OnMetadataChangedListener staleListener;
+    /** The markers it is on, by platform uid. ATAK makes a new one if a deleted platform comes back. */
+    private final Map<String, MapItem> markers = new ConcurrentHashMap<>();
 
     public TaskingCotProcessor(MapView mv, TaskingDataRegistry data) {
         this.mv = mv;
@@ -42,8 +47,7 @@ public final class TaskingCotProcessor {
             public CommsMapComponent.ImportResult toItemMetadata(MapItem item, CotEvent event, CotDetail tasking) {
                 String uid = event.getUID();
                 if (uid == null || uid.equals(MapView.getDeviceUid())) return CommsMapComponent.ImportResult.IGNORE;
-                item.removeOnMetadataChangedListener("stale", staleListener);   // once per marker
-                item.addOnMetadataChangedListener("stale", staleListener);
+                if (markers.put(uid, item) != item) item.addOnMetadataChangedListener("stale", staleListener);
                 Platform p = TaskSchema.platform(uid, callsign(event), tasking);
                 mv.post(() -> {
                     data.put(p);
@@ -63,10 +67,8 @@ public final class TaskingCotProcessor {
     public void unregister() {
         if (taskingDetailHandler != null) CotDetailManager.getInstance().unregisterHandler(taskingDetailHandler);
         taskingDetailHandler = null;
-        for (Platform p : data.all()) {
-            MapItem marker = mv.getMapItem(p.uid);
-            if (marker != null) marker.removeOnMetadataChangedListener("stale", staleListener);
-        }
+        for (MapItem marker : markers.values()) marker.removeOnMetadataChangedListener("stale", staleListener);
+        markers.clear();
     }
 
     private static String callsign(CotEvent event) {

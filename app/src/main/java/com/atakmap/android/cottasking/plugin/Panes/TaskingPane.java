@@ -89,6 +89,7 @@ final class TaskingPane {
                 .setMetaValue(Pane.RELATIVE_LOCATION, Pane.Location.Default)
                 .setMetaValue(Pane.PREFERRED_WIDTH_RATIO, 0.4D)
                 .setMetaValue(Pane.PREFERRED_HEIGHT_RATIO, 0.6D)
+                .setMetaValue(Pane.RETAIN, true)   // stays open under another pane
                 .build();
     }
 
