@@ -15,7 +15,7 @@ Server, and see each platform acknowledge it. One schema for both: [docs/SCHEMA.
 | `Services/TaskSchema` | the wire format |
 | `Panes/TaskingPaneRegistry` | opens the panes, one at a time, and redraws the open one when a platform, spotrep or task changes |
 | `Panes/LandingPane`, `Panes/SpotrepsPane` | the platforms (main pane) and the spot reports |
-| `Panes/PaneTabs` | the tabs at the top of both, to switch between them |
+| `Panes/PaneTabs` | the tabs at the bottom of both, to switch between them |
 | `tools/platform_agent.py` | reference platform for non-ATAK systems (mesh or server), also a test tasker |
 
 ## How it works
@@ -35,11 +35,12 @@ TSM) the radios carry the unicast across hops; ATAK does no relaying itself.
 
 - **Operator:** toolbar → CoT Tasking → tick platforms (tap the row, or Select all; only those
   with `PIPELINE_CONTROL` have a box) → Start / Stop, which show how many platforms they will
-  task. Route picks mesh or TAK Server. Each row shows the callsign and battery, the active
-  task and its status, the pipeline status pill, and the active preset: tap it, pick another and Apply
-  (held while a task to that platform awaits its reply). A line under the task appears only when
-  it matters: the link if stale or lost (the rest is then dimmed: it is only what we last heard),
-  then our last task and its state (REQUESTED → [ACCEPTED → IN PROGRESS →] COMPLETED SUCCESS, or REJECTED / COMPLETED FAILED; FAILED after 3 tries with no reply). Red means something is wrong. The crosshair
+  task. Mesh or TAK Server is a setting: Settings → Tool Preferences → CoT Tasking. Each row
+  is up to three lines: callsign, link (Connected, Stale, Lost) and battery; the active preset (tap
+  it, pick another and Apply; held while a task to that platform awaits its reply) and the pipeline,
+  green running, amber paused, red stopped; then its active task, or our last task while it is under
+  way or if it went wrong (REQUESTED → [ACCEPTED → IN PROGRESS →] COMPLETED SUCCESS, or REJECTED /
+  COMPLETED FAILED; FAILED after 3 tries with no reply). The crosshair
   pans to the platform. The Spotreps tab lists reports newest first; tap one to pan to it and see
   its imagery.
 - **Platform:** follow docs/SCHEMA.md, or start from `tools/platform_agent.py`

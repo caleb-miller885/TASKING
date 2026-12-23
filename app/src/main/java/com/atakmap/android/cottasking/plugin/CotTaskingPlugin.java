@@ -5,11 +5,13 @@ import android.content.Context;
 import com.atak.plugins.impl.PluginContextProvider;
 import com.atakmap.android.cottasking.plugin.Data.TaskingDataRegistry;
 import com.atakmap.android.cottasking.plugin.Panes.TaskingPaneRegistry;
+import com.atakmap.android.cottasking.plugin.Panes.TaskingPreferenceFragment;
 import com.atakmap.android.cottasking.plugin.Services.TaskingServiceRegistry;
 import com.atakmap.android.maps.MapEvent;
 import com.atakmap.android.maps.MapEventDispatcher;
 import com.atakmap.android.maps.MapItem;
 import com.atakmap.android.maps.MapView;
+import com.atakmap.app.preferences.ToolsPreferenceFragment;
 
 import gov.tak.api.plugin.IPlugin;
 import gov.tak.api.plugin.IServiceController;
@@ -80,11 +82,16 @@ public class CotTaskingPlugin implements IPlugin {
         mv.getMapEventDispatcher().addMapEventListener(MapEvent.ITEM_REFRESH, itemListener);
         mv.getMapEventDispatcher().addMapEventListener(MapEvent.ITEM_REMOVED, itemListener);
         uiService.addToolbarItem(toolbarItem);
+        ToolsPreferenceFragment.register(new ToolsPreferenceFragment.ToolPreference(
+                pluginContext.getString(R.string.app_name), "CoT Tasking settings",
+                TaskingPreferenceFragment.KEY, pluginContext.getDrawable(R.drawable.ic_launcher),
+                new TaskingPreferenceFragment(pluginContext)));
     }
 
     @Override
     public void onStop() {
         if (uiService == null) return;
+        ToolsPreferenceFragment.unregister(TaskingPreferenceFragment.KEY);
         uiService.removeToolbarItem(toolbarItem);
         mv.getMapEventDispatcher().removeMapEventListener(MapEvent.ITEM_ADDED, itemListener);
         mv.getMapEventDispatcher().removeMapEventListener(MapEvent.ITEM_REFRESH, itemListener);

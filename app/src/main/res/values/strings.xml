@@ -5,4 +5,15 @@
     <!-- description -->
     <string name="app_desc">Task platforms over CoT (start/stop pipelines, AO tasks) with acknowledgement, over mesh or TAK Server</string>
     <string name="locate">Find on the map</string>
+    <!-- The task route setting: what is shown, and what TaskingPreferenceFragment reads -->
+    <string-array name="route_names">
+        <item>Auto</item>
+        <item>Mesh</item>
+        <item>TAK Server</item>
+    </string-array>
+    <string-array name="route_values">
+        <item>auto</item>
+        <item>mesh</item>
+        <item>server</item>
+    </string-array>
 </resources>

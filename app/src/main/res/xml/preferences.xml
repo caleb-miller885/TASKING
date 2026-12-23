@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <com.atakmap.android.gui.PanEditTextPreference
-        android:key="cottasking_disconnect_after_s"
-        android:defaultValue="30"
-        android:inputType="number"
-        android:numeric="integer"
-        android:dialogTitle="Seconds a platform can be stale before it shows disconnected"
-        android:title="Disconnected after (s)"
-        android:summary="How long a platform stays STALE (no SA) before it shows DISCONNECTED" />
+    <com.atakmap.android.gui.PanListPreference
+        android:key="cottasking_route"
+        android:defaultValue="auto"
+        android:dialogTitle="Send tasks by"
+        android:entries="@array/route_names"
+        android:entryValues="@array/route_values"
+        android:summary="Auto uses mesh if the platform was heard directly lately, else TAK Server"
+        android:title="Task route" />
 </PreferenceScreen>

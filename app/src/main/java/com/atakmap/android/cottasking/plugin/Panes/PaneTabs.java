@@ -5,7 +5,7 @@ import android.widget.TextView;
 
 import com.atakmap.android.cottasking.plugin.R;
 
-/** The two tabs at the top of each pane (pane_tabs.xml). Tapping one opens that pane. */
+/** The two tabs at the bottom of each pane (pane_tabs.xml). Tapping one opens that pane. */
 final class PaneTabs {
 
     private final TextView platforms, spotreps;

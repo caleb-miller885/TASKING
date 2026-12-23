@@ -2,13 +2,13 @@ package com.atakmap.android.cottasking.plugin.Panes;
 
 import android.app.AlertDialog;
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CheckBox;
+import android.widget.ImageView;
 import android.widget.TextView;
 
 import com.atak.plugins.impl.PluginLayoutInflater;
@@ -19,9 +19,9 @@ import com.atakmap.android.cottasking.plugin.Services.TaskingServiceRegistry;
 import com.atakmap.android.maps.MapItem;
 import com.atakmap.android.maps.MapTouchController;
 import com.atakmap.android.maps.MapView;
-import com.atakmap.commoncommo.CoTSendMethod;
 
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 
 import gov.tak.api.ui.Pane;
@@ -29,14 +29,10 @@ import gov.tak.api.ui.PaneBuilder;
 
 /**
  * The main pane, the platforms: tick some (those with PIPELINE_CONTROL), then Start or Stop; tap a
- * row's preset to change it; each row says what matters about that platform now.
+ * row's preset to change it; each row says what matters about that platform now. White and grey;
+ * colour is only a state: green running, amber paused or look at it, red stopped or wrong.
  */
 final class LandingPane {
-
-    /** Auto is Commo's choice: mesh if it heard the platform directly lately, else the server. */
-    private static final String[] ROUTE_NAMES = { "Auto", "Mesh", "TAK Server" };
-    private static final CoTSendMethod[] ROUTES = {
-            CoTSendMethod.ANY, CoTSendMethod.POINT_TO_POINT, CoTSendMethod.TAK_SERVER };
 
     private final Pane pane;
 
@@ -46,12 +42,10 @@ final class LandingPane {
     private final TaskingDataRegistry data;
     private final ViewGroup platformsList;
     private final View tvNoPlatforms;
-    private final TextView btnSelectAll, btnRoute, btnStart, btnStop;
+    private final TextView btnSelectAll, btnStart, btnStop;
     private final PaneTabs tabs;
     /** Made once per platform and updated in place, so a redraw never swallows a tap. */
     private final Map<Platform, Row> rows = new LinkedHashMap<>();
-    /** Index into {@link #ROUTES}. */
-    private int route;
 
     LandingPane(Context pluginContext, MapView mv, TaskingServiceRegistry services,
             TaskingDataRegistry data, TaskingPaneRegistry registry) {
@@ -66,8 +60,6 @@ final class LandingPane {
         tvNoPlatforms = root.findViewById(R.id.tv_no_platforms);
         btnSelectAll = root.findViewById(R.id.btn_select_all);
         btnSelectAll.setOnClickListener(v -> selectAll());
-        btnRoute = root.findViewById(R.id.btn_route);
-        btnRoute.setOnClickListener(v -> chooseRoute());
         btnStart = root.findViewById(R.id.btn_start);
         btnStart.setOnClickListener(v -> send(true));
         btnStop = root.findViewById(R.id.btn_stop);
@@ -99,16 +91,15 @@ final class LandingPane {
         tabs.showCounts(rows.size(), services.spotreps().size());
     }
 
-    /** The buttons say how many platforms they will task, and by which route. */
+    /** The buttons say how many platforms they will task. */
     private void showActions() {
         int n = ticked();
         int tickable = tickable();
         btnSelectAll.setText(n > 0 && n == tickable ? "Clear all" : "Select all");
         btnSelectAll.setVisibility(tickable == 0 ? View.INVISIBLE : View.VISIBLE);
-        btnRoute.setText("Route: " + ROUTE_NAMES[route]);
-        btnStart.setText(n == 0 ? "START" : "START  " + n);
+        btnStart.setText(n == 0 ? "Start" : "Start " + n);
         btnStart.setEnabled(n > 0);
-        btnStop.setText(n == 0 ? "STOP" : "STOP  " + n);
+        btnStop.setText(n == 0 ? "Stop" : "Stop " + n);
         btnStop.setEnabled(n > 0);
     }
 
@@ -130,21 +121,10 @@ final class LandingPane {
         showActions();
     }
 
-    private void chooseRoute() {
-        new AlertDialog.Builder(mv.getContext())
-                .setTitle("Send tasks by")
-                .setSingleChoiceItems(ROUTE_NAMES, route, (dialog, which) -> {
-                    route = which;
-                    showActions();
-                    dialog.dismiss();
-                })
-                .show();
-    }
-
     /** @param start Start, else Stop */
     private void send(boolean start) {
         for (Row r : rows.values())
-            if (r.box.isChecked()) services.tracker.sendPipeline(start, r.platform, ROUTES[route]);
+            if (r.box.isChecked()) services.tracker.sendPipeline(start, r.platform, TaskingPreferenceFragment.route());
         refresh();
     }
 
@@ -167,7 +147,7 @@ final class LandingPane {
                             .setEnabled(which != current);
                 })
                 .setPositiveButton("Apply", (d, which) -> {
-                    services.tracker.setPreset(p, p.presets.get(picked[0]), ROUTES[route]);
+                    services.tracker.setPreset(p, p.presets.get(picked[0]), TaskingPreferenceFragment.route());
                     refresh();
                 })
                 .setNegativeButton("Cancel", null)
@@ -179,8 +159,8 @@ final class LandingPane {
     private final class Row {
         final Platform platform;
         final CheckBox box;
-        private final TextView title, battery, task, detail, preset, pipeline;
-        private final View locate;
+        private final TextView title, link, battery, preset, pipeline, task;
+        private final ImageView locate;
 
         Row(Platform platform) {
             this.platform = platform;
@@ -188,11 +168,15 @@ final class LandingPane {
             box = v.findViewById(R.id.row_select);
             title = v.findViewById(R.id.row_title);
             battery = v.findViewById(R.id.row_battery);
-            task = v.findViewById(R.id.row_task);
-            detail = v.findViewById(R.id.row_detail);
+            link = v.findViewById(R.id.row_link);
             preset = v.findViewById(R.id.row_preset);
             pipeline = v.findViewById(R.id.row_pipeline);
+            task = v.findViewById(R.id.row_task);
             locate = v.findViewById(R.id.row_locate);
+            // ATAK's own tick box and pan-to button
+            Context atak = mv.getContext();
+            box.setButtonDrawable(atak.getDrawable(com.atakmap.app.R.drawable.btn_check));
+            locate.setImageDrawable(atak.getDrawable(com.atakmap.app.R.drawable.panto_button));
             v.setOnClickListener(x -> {
                 if (!pipelineControl()) return;
                 box.toggle();
@@ -220,44 +204,74 @@ final class LandingPane {
 
             Platform.Connection c = services.connection(p);
             boolean lost = c == Platform.Connection.DISCONNECTED;
-            float heard = lost ? 0.35f : 1f;   // only what it last told us
-
-            pipeline.setText(p.pipelineStatus.name());
-            pipeline.setBackgroundTintList(ColorStateList.valueOf(ctx.getColor(
-                    p.pipelineStatus == Platform.PipelineStatus.RUNNING ? R.color.state_good
-                            : p.pipelineStatus == Platform.PipelineStatus.PAUSED ? R.color.state_warn
-                            : R.color.state_idle)));
-            pipeline.setAlpha(heard);
+            float heard = lost ? 0.7f : 1f;   // only what it last told us
 
             showBattery(services.battery(p), heard);
-
-            task.setText(activeTask());
-            task.setAlpha(heard);
-
+            showLink(c);
             showPreset();
+            showPipeline(heard);
 
             boolean here = services.marker(p) != null;
             locate.setEnabled(here);
             locate.setAlpha(here ? 1f : 0.3f);
 
-            // the link first, because nothing else is current without it; then our task
-            SpannableStringBuilder sb = new SpannableStringBuilder();
-            if (c != Platform.Connection.CONNECTED)
-                append(sb, lost ? "Link lost" : "Link stale", lost ? R.color.state_bad : R.color.state_warn);
-            if (p.taskState != null) {
-                if (sb.length() > 0) append(sb, "  ·  ", R.color.text_secondary);
-                append(sb, p.command + "  ", R.color.white);
-                append(sb, p.taskState.name().replace('_', ' '), stateColor(p.taskState));
-                if (!p.failReason.isEmpty())
-                    append(sb, ": " + p.failReason, R.color.text_secondary);
-            }
-            detail.setText(sb);
-            detail.setVisibility(sb.length() == 0 ? View.GONE : View.VISIBLE);
+            showTask();
         }
 
-        private int stateColor(Platform.TaskState s) {
-            if (s.bad()) return R.color.state_bad;
-            return s == Platform.TaskState.COMPLETED_SUCCESS ? R.color.state_good : R.color.accent;
+        private void showLink(Platform.Connection c) {
+            switch (c) {
+                case CONNECTED: show(link, "Connected", R.color.text_secondary); break;
+                case STALE: show(link, "Stale", R.color.state_warn); break;
+                default: show(link, "Lost", R.color.state_bad);
+            }
+        }
+
+        /** The traffic light: green running, amber paused, red stopped. */
+        private void showPipeline(float alpha) {
+            switch (platform.pipelineStatus) {
+                case RUNNING: show(pipeline, "Running", R.color.state_good); break;
+                case PAUSED: show(pipeline, "Paused", R.color.state_warn); break;
+                default: show(pipeline, "Stopped", R.color.state_bad);
+            }
+            pipeline.setAlpha(alpha);
+        }
+
+        private void show(TextView v, String text, int color) {
+            v.setText(text);
+            v.setTextColor(ctx.getColor(color));
+        }
+
+        /**
+         * Our last task while it is under way or if it went wrong, else the platform's active task;
+         * hidden if neither. The state comes first, so it is never the part cut off.
+         */
+        private void showTask() {
+            Platform p = platform;
+            SpannableStringBuilder sb = new SpannableStringBuilder();
+            if (p.taskState != null && (p.taskState.bad() || p.taskState.underWay())) {
+                append(sb, words(p.taskState), p.taskState.bad() ? R.color.state_bad : R.color.white);
+                sb.append(": ").append(p.command);
+                if (!p.failReason.isEmpty()) sb.append(", ").append(p.failReason);
+            } else {
+                if (!p.taskStatus.isEmpty()) {
+                    String t = p.taskStatus.toLowerCase(Locale.US);
+                    boolean bad = t.contains("fail") || t.contains("error") || t.contains("abort");
+                    append(sb, capital(p.taskStatus), bad ? R.color.state_bad : R.color.white);
+                    if (!p.taskName.isEmpty()) sb.append(": ");
+                }
+                sb.append(p.taskName);
+            }
+            task.setText(sb);
+            task.setVisibility(sb.length() == 0 ? View.GONE : View.VISIBLE);
+        }
+
+        private String capital(String s) {
+            return s.substring(0, 1).toUpperCase(Locale.US) + s.substring(1);
+        }
+
+        /** "Completed failed" */
+        private String words(Enum<?> e) {
+            return capital(e.name().replace('_', ' ').toLowerCase(Locale.US));
         }
 
         private void append(SpannableStringBuilder sb, String text, int color) {
@@ -267,38 +281,13 @@ final class LandingPane {
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
 
-        /** "Battery: 85%", green / amber / red; hidden if it doesn't send one. */
+        /** "85%": grey, amber when low, red when nearly out; hidden if it doesn't send one. */
         private void showBattery(int pct, float alpha) {
             battery.setVisibility(pct < 0 ? View.GONE : View.VISIBLE);
-            if (pct < 0) return;
-            battery.setText("Battery: " + pct + "%");
+            battery.setText("Battery " + pct + "%");
             battery.setTextColor(ctx.getColor(pct <= 20 ? R.color.state_bad
-                    : pct <= 40 ? R.color.state_warn : R.color.state_good));
+                    : pct <= 40 ? R.color.state_warn : R.color.text_secondary));
             battery.setAlpha(alpha);
-        }
-
-        /** "Survey north · executing", the status coloured; or "No active task". */
-        private CharSequence activeTask() {
-            Platform p = platform;
-            if (p.taskName.isEmpty() && p.taskStatus.isEmpty()) {
-                SpannableStringBuilder none = new SpannableStringBuilder("No active task");
-                none.setSpan(new ForegroundColorSpan(ctx.getColor(R.color.text_secondary)), 0,
-                        none.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                return none;
-            }
-            SpannableStringBuilder sb = new SpannableStringBuilder(
-                    p.taskName.isEmpty() ? "Task" : p.taskName);
-            if (!p.taskStatus.isEmpty()) {
-                sb.append("  ·  ");
-                int start = sb.length();
-                sb.append(p.taskStatus);
-                String s = p.taskStatus.toLowerCase();
-                boolean bad = s.contains("fail") || s.contains("error") || s.contains("abort");
-                sb.setSpan(new ForegroundColorSpan(ctx.getColor(
-                                bad ? R.color.state_bad : R.color.text_secondary)),
-                        start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            }
-            return sb;
         }
 
         /** The active preset; tap to change. Hidden if it has none, held while a task is out. */
@@ -308,15 +297,9 @@ final class LandingPane {
             String name = p.activePresetName;
             if (name.isEmpty())
                 for (Platform.Preset x : p.presets) if (x.uid.equals(p.activePresetUid)) name = x.name;
-            SpannableStringBuilder sb = new SpannableStringBuilder("Preset  ");
-            sb.setSpan(new ForegroundColorSpan(ctx.getColor(R.color.text_secondary)), 0,
-                    sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            sb.append(name.isEmpty() ? "none" : name);
-            preset.setText(sb);
+            preset.setText("Preset: " + (name.isEmpty() ? "none" : name));
             // one task in hand per platform: a preset change would replace one still being resent
-            boolean requested = p.taskState == Platform.TaskState.REQUESTED;
-            preset.setEnabled(!requested);
-            preset.setAlpha(requested ? 0.4f : 1f);
+            preset.setEnabled(p.taskState != Platform.TaskState.REQUESTED);
         }
     }
 }
